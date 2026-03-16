@@ -1,0 +1,45 @@
+{{- if .Values.apps.monitoring.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "60"
+spec:
+  project: platform
+  destination:
+    namespace: monitoring
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: {{ .Values.versions.kubePrometheusStackChart | quote }}
+    helm:
+      releaseName: kube-prometheus-stack
+      values: |
+        grafana:
+          enabled: false
+        alertmanager:
+          alertmanagerSpec:
+            replicas: {{ .Values.monitoring.alertmanagerReplicas }}
+        prometheus:
+          prometheusSpec:
+            replicas: {{ .Values.monitoring.prometheusReplicas }}
+            retention: {{ .Values.monitoring.retention | quote }}
+            serviceMonitorSelectorNilUsesHelmValues: false
+            podMonitorSelectorNilUsesHelmValues: false
+        kubeEtcd:
+          enabled: false
+        kubeControllerManager:
+          enabled: false
+        kubeScheduler:
+          enabled: false
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+{{- end }}

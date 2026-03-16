@@ -1,0 +1,57 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ENV_FILE=${ENV_FILE:-"$SCRIPT_DIR/k3d.env"}
+CONFIG_TEMPLATE=${CONFIG_TEMPLATE:-"$SCRIPT_DIR/k3d/k3d-config.yaml.tpl"}
+ARGOCD_VALUES_FILE=${ARGOCD_VALUES_FILE:-"$SCRIPT_DIR/values/argocd-values-k3d.yaml"}
+ROOT_APPLICATION_TEMPLATE=${ROOT_APPLICATION_TEMPLATE:-"$SCRIPT_DIR/manifests/root-application-k3d.yaml.tpl"}
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "missing env file: $ENV_FILE" >&2
+  exit 1
+fi
+
+if [ ! -f "$CONFIG_TEMPLATE" ]; then
+  echo "missing config template: $CONFIG_TEMPLATE" >&2
+  exit 1
+fi
+
+set -a
+. "$ENV_FILE"
+set +a
+
+for required_var in CLUSTER_NAME K3D_K3S_IMAGE K3D_AGENTS K3D_API_HOST K3D_API_PORT K3D_HTTP_PORT K3D_HTTPS_PORT K3D_SUBNET K3S_TOKEN CILIUM_CHART_VERSION GITOPS_REPO_URL GITOPS_TARGET_REVISION ARGOCD_CHART_VERSION CERT_MANAGER_CHART_VERSION ISTIO_CHART_VERSION VAULT_CHART_VERSION KUBE_PROMETHEUS_STACK_CHART_VERSION METALLB_CHART_VERSION VAULT_REPLICAS VAULT_STORAGE_SIZE; do
+  eval "value=\${$required_var:-}"
+  if [ -z "$value" ]; then
+    echo "missing required variable: $required_var" >&2
+    exit 1
+  fi
+done
+
+for required_command in docker k3d kubectl helm envsubst; do
+  command -v "$required_command" >/dev/null 2>&1 || {
+    echo "$required_command is required" >&2
+    exit 1
+  }
+done
+
+TMP_CONFIG=$(mktemp)
+trap 'rm -f "$TMP_CONFIG"' EXIT HUP INT TERM
+envsubst < "$CONFIG_TEMPLATE" > "$TMP_CONFIG"
+
+k3d cluster create --config "$TMP_CONFIG"
+kubectl config use-context "k3d-${CLUSTER_NAME}" >/dev/null
+
+ENV_FILE="$ENV_FILE" "$SCRIPT_DIR/bootstrap-cilium.sh"
+kubectl -n kube-system rollout status ds/cilium --timeout=5m
+kubectl -n kube-system rollout status deploy/cilium-operator --timeout=5m
+
+ENV_FILE="$ENV_FILE" \
+ARGOCD_VALUES_FILE="$ARGOCD_VALUES_FILE" \
+ROOT_APPLICATION_TEMPLATE="$ROOT_APPLICATION_TEMPLATE" \
+"$SCRIPT_DIR/bootstrap-argocd.sh"
+
+echo "k3d cluster ${CLUSTER_NAME} is ready"
+echo "HTTP ingress:  http://${K3D_API_HOST}:${K3D_HTTP_PORT}"
+echo "HTTPS ingress: https://${K3D_API_HOST}:${K3D_HTTPS_PORT}"

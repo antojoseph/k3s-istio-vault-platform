@@ -1,0 +1,45 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: istio-ingress
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "40"
+spec:
+  project: platform
+  destination:
+    namespace: istio-ingress
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://istio-release.storage.googleapis.com/charts
+    chart: gateway
+    targetRevision: {{ .Values.versions.istioChart | quote }}
+    helm:
+      releaseName: istio-ingress
+      values: |
+        service:
+          type: {{ .Values.ingress.service.type | quote }}
+{{- with .Values.ingress.service.loadBalancerIP }}
+          loadBalancerIP: {{ . | quote }}
+{{- end }}
+{{- with .Values.ingress.service.annotations }}
+          annotations:
+{{ toYaml . | indent 12 }}
+{{- end }}
+{{- with .Values.placement.ingressNodeSelector }}
+        nodeSelector:
+{{ toYaml . | indent 10 }}
+{{- end }}
+        autoscaling:
+          enabled: {{ .Values.ingress.autoscaling.enabled }}
+          minReplicas: {{ .Values.ingress.autoscaling.minReplicas }}
+          maxReplicas: {{ .Values.ingress.autoscaling.maxReplicas }}
+        resources:
+{{ toYaml .Values.ingress.resources | indent 10 }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

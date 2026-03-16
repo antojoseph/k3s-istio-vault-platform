@@ -1,0 +1,15 @@
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: payments-api
+  namespace: prod-payments
+spec:
+  selector:
+    istio: ingress
+  servers:
+    - port:
+        name: http
+        number: 80
+        protocol: HTTP
+      hosts:
+        - payments.internal.example.com

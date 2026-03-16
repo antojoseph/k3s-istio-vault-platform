@@ -1,0 +1,6 @@
+apiVersion: v2
+name: metallb-resources
+description: MetalLB address pool and advertisement resources.
+type: application
+version: 0.1.0
+

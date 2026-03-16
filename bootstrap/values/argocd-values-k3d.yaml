@@ -1,0 +1,31 @@
+controller:
+  replicas: 1
+
+repoServer:
+  replicas: 1
+
+server:
+  replicas: 1
+  autoscaling:
+    enabled: false
+  service:
+    type: ClusterIP
+
+applicationSet:
+  replicas: 1
+
+redis-ha:
+  enabled: false
+
+redis:
+  enabled: true
+
+dex:
+  enabled: false
+
+configs:
+  params:
+    server.insecure: "true"
+  cm:
+    timeout.reconciliation: 60s
+

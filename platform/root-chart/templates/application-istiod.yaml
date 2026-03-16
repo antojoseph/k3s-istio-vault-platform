@@ -1,0 +1,37 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: istiod
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "30"
+spec:
+  project: platform
+  destination:
+    namespace: istio-system
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://istio-release.storage.googleapis.com/charts
+    chart: istiod
+    targetRevision: {{ .Values.versions.istioChart | quote }}
+    helm:
+      releaseName: istiod
+      values: |
+        pilot:
+          replicaCount: {{ .Values.istio.pilotReplicaCount }}
+        meshConfig:
+          accessLogFile: /dev/stdout
+        sidecarInjectorWebhook:
+          enableNamespacesByDefault: false
+        global:
+          meshID: {{ .Values.cluster.name | quote }}
+          multiCluster:
+            clusterName: {{ .Values.cluster.name | quote }}
+          proxy:
+            holdApplicationUntilProxyStarts: true
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true

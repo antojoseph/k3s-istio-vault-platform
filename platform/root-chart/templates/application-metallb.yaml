@@ -1,0 +1,41 @@
+{{- if .Values.apps.metallb.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: metallb
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: platform
+  destination:
+    namespace: metallb-system
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://metallb.github.io/metallb
+    chart: metallb
+    targetRevision: {{ .Values.versions.metallbChart | quote }}
+    helm:
+      releaseName: metallb
+      values: |
+        controller:
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+        speaker:
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+        prometheus:
+          serviceMonitor:
+            enabled: true
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+{{- end }}

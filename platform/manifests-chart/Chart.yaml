@@ -1,0 +1,6 @@
+apiVersion: v2
+name: platform-manifests
+description: Local platform resources that are not delivered by upstream charts.
+type: application
+version: 0.1.0
+

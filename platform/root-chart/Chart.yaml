@@ -1,0 +1,6 @@
+apiVersion: v2
+name: platform-root
+description: Root chart that installs Argo CD applications and cluster namespaces.
+type: application
+version: 0.1.0
+

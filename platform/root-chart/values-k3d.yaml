@@ -1,0 +1,40 @@
+apps:
+  metallb:
+    enabled: false
+  monitoring:
+    enabled: true
+
+namespaces:
+  system:
+    - cert-manager
+    - istio-system
+    - istio-ingress
+    - vault
+    - monitoring
+
+certManager:
+  replicaCount: 1
+  webhookReplicaCount: 1
+  cainjectorReplicaCount: 1
+
+istio:
+  pilotReplicaCount: 1
+
+ingress:
+  service:
+    type: LoadBalancer
+    loadBalancerIP: ""
+    annotations: null
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 2
+
+vault:
+  replicas: 3
+  storageSize: 10Gi
+
+monitoring:
+  alertmanagerReplicas: 1
+  prometheusReplicas: 1
+  retention: 3d

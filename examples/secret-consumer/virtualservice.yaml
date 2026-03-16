@@ -1,0 +1,17 @@
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: payments-api
+  namespace: prod-payments
+spec:
+  gateways:
+    - prod-payments/payments-api
+  hosts:
+    - payments.internal.example.com
+  http:
+    - route:
+        - destination:
+            host: payments-api.prod-payments.svc.cluster.local
+            port:
+              number: 80
+

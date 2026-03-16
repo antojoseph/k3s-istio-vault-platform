@@ -1,0 +1,6 @@
+apiVersion: v2
+name: istio-security
+description: Mesh-wide Istio security defaults.
+type: application
+version: 0.1.0
+

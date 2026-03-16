@@ -1,0 +1,108 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vault
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "45"
+spec:
+  {{- $replicas := int .Values.vault.replicas }}
+  project: platform
+  destination:
+    namespace: vault
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://helm.releases.hashicorp.com
+    chart: vault
+    targetRevision: {{ .Values.versions.vaultChart | quote }}
+    helm:
+      releaseName: vault
+      values: |
+        global:
+          enabled: true
+          tlsDisable: false
+        injector:
+          enabled: true
+          metrics:
+            enabled: true
+        csi:
+          enabled: false
+        server:
+          auditStorage:
+            enabled: true
+            size: 10Gi
+          dataStorage:
+            enabled: true
+            size: {{ .Values.vault.storageSize | quote }}
+          authDelegator:
+            enabled: true
+          serviceMonitor:
+            enabled: true
+          extraEnvironmentVars:
+            VAULT_CACERT: /vault/userconfig/tls/ca.crt
+            VAULT_TLSCERT: /vault/userconfig/tls/tls.crt
+            VAULT_TLSKEY: /vault/userconfig/tls/tls.key
+          volumes:
+            - name: vault-server-tls
+              secret:
+                defaultMode: 420
+                secretName: vault-server-tls
+          volumeMounts:
+            - name: vault-server-tls
+              mountPath: /vault/userconfig/tls
+              readOnly: true
+{{- with .Values.placement.vaultNodeSelector }}
+          nodeSelector:
+{{ toYaml . | indent 12 }}
+{{- end }}
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchExpressions:
+                      - key: app.kubernetes.io/name
+                        operator: In
+                        values:
+                          - vault
+                  topologyKey: kubernetes.io/hostname
+          ha:
+            enabled: true
+            replicas: {{ $replicas }}
+            raft:
+              enabled: true
+              setNodeId: true
+              config: |
+                ui = false
+
+                listener "tcp" {
+                  tls_disable = 0
+                  address = "[::]:8200"
+                  cluster_address = "[::]:8201"
+                  tls_cert_file = "/vault/userconfig/tls/tls.crt"
+                  tls_key_file = "/vault/userconfig/tls/tls.key"
+                  tls_client_ca_file = "/vault/userconfig/tls/ca.crt"
+                }
+
+                storage "raft" {
+                  path = "/vault/data"
+
+{{- range $i, $_ := until $replicas }}
+                  retry_join {
+                    leader_api_addr = "https://vault-{{ $i }}.vault-internal.vault.svc.cluster.local:8200"
+                    leader_ca_cert_file = "/vault/userconfig/tls/ca.crt"
+                    leader_client_cert_file = "/vault/userconfig/tls/tls.crt"
+                    leader_client_key_file = "/vault/userconfig/tls/tls.key"
+                  }
+{{- end }}
+                }
+
+                service_registration "kubernetes" {}
+        ui:
+          enabled: false
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -1,0 +1,8 @@
+seal "pkcs11" {
+  lib            = "/usr/local/lib/your-hsm.so"
+  slot           = "0"
+  pin            = "replace-me"
+  key_label      = "vault-unseal"
+  hmac_key_label = "vault-hmac"
+}
+

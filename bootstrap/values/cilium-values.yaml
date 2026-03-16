@@ -1,0 +1,18 @@
+kubeProxyReplacement: false
+
+ipam:
+  mode: kubernetes
+
+operator:
+  replicas: 2
+
+hubble:
+  enabled: true
+  relay:
+    enabled: true
+  ui:
+    enabled: true
+
+prometheus:
+  enabled: true
+

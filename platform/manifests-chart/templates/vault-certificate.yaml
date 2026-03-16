@@ -1,0 +1,17 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: vault-server-tls
+  namespace: {{ .Values.vault.namespace }}
+spec:
+  commonName: vault.vault.svc
+  secretName: vault-server-tls
+  duration: 2160h
+  renewBefore: 360h
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: {{ .Values.vault.issuerName }}
+  dnsNames:
+{{ toYaml .Values.vault.serviceDnsNames | indent 4 }}
+

@@ -1,0 +1,32 @@
+{{- if .Values.apps.metallb.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: metallb-resources
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  project: platform
+  destination:
+    namespace: metallb-system
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: {{ .Values.gitops.repoURL | quote }}
+    targetRevision: {{ .Values.gitops.targetRevision | quote }}
+    path: platform/metallb-resources-chart
+    helm:
+      releaseName: metallb-resources
+      values: |
+        namespace: metallb-system
+        pool:
+          name: {{ .Values.network.metallbPoolName | quote }}
+          addresses:
+{{ toYaml .Values.network.metallbPoolAddresses | indent 12 }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+{{- end }}
