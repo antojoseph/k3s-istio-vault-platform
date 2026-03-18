@@ -54,5 +54,5 @@ Use `transit` for application-layer envelope encryption when ciphertext lives ou
 ## Production Follow-Up
 
 - Replace the bootstrap self-signed CA in [platform/manifests-chart/templates/internal-pki.yaml](/Users/fork/live/platform/manifests-chart/templates/internal-pki.yaml) with your organization PKI before go-live.
-- Add a KMS- or HSM-backed `seal` stanza through the `vault.sealConfig` value if you need KEKs rooted outside the cluster. The local `k3d` profile leaves this unset because `pkcs11` sealing requires the Vault Enterprise HSM binary.
+- Add a KMS- or HSM-backed `seal` stanza through the `vault.sealConfig` value if you need KEKs rooted outside the cluster. The local `k3d` profile now uses a SoftHSM-capable Vault image, but it still leaves `vault.sealConfig` unset because `pkcs11` sealing requires the Vault Enterprise HSM binary.
 - Create snapshots of the Raft storage on a schedule and test restores into an isolated cluster.

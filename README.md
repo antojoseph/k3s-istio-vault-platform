@@ -53,7 +53,8 @@ Prerequisites on the admin workstation: `kubectl`, `helm`, `envsubst`, and for `
 
 ## Notes
 
-- The `k3d` bootstrap builds the local `codex/oauth-svid-as:dev` and `codex/secret-runtime:dev` images and imports them into the cluster automatically.
+- The `k3d` bootstrap builds the local `codex/oauth-svid-as:dev`, `codex/secret-runtime:dev`, and `codex/vault-softhsm:dev` images and imports them into the cluster automatically.
 - Vault is no longer the consumer-facing secret store. Runtime secret reads go through the `Secret Store API`, which stores ciphertext in Postgres and uses Vault Transit only for DEK wrap and unwrap operations.
+- The Secret Store runtime now fetches the OAuth issuer JWKS over pinned SPIFFE mTLS instead of mounting a static verifier key, and the chart generates the Postgres password and OAuth signing key on first install if they do not already exist.
 - The sample workload under [examples/secret-consumer](/Users/fork/live/examples/secret-consumer) uses a SPIFFE CSI volume, mTLS to the OAuth and Secret Store services, and a tmpfs secret volume.
-- The repo still defaults to software-only sealing for Vault. External KMS or HSM integration remains a follow-up if you need literal KEKs rooted outside the cluster.
+- The Docker profile uses a SoftHSM-capable Vault image, but Vault still runs with the software seal in this repo because PKCS#11 sealing is not available in Vault OSS. External KMS or HSM integration remains a production follow-up if you need literal KEKs rooted outside the cluster.

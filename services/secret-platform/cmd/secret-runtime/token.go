@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -84,6 +86,65 @@ func requestAccessToken(ctx context.Context, client *http.Client, tokenURL, scop
 		return "", errors.New("token response missing access_token")
 	}
 	return payload.AccessToken, nil
+}
+
+func fetchOAuthPublicKey(ctx context.Context, client *http.Client, jwksURL string) (*rsa.PublicKey, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build jwks request: %w", err)
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("fetch jwks: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch jwks: unexpected status %s", response.Status)
+	}
+
+	var payload struct {
+		Keys []struct {
+			Kty string `json:"kty"`
+			Use string `json:"use"`
+			Alg string `json:"alg"`
+			N   string `json:"n"`
+			E   string `json:"e"`
+		} `json:"keys"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("decode jwks: %w", err)
+	}
+	for _, key := range payload.Keys {
+		if key.Kty != "RSA" {
+			continue
+		}
+		if key.Use != "" && key.Use != "sig" {
+			continue
+		}
+		if key.Alg != "" && key.Alg != "RS256" {
+			continue
+		}
+
+		modulus, err := base64.RawURLEncoding.DecodeString(key.N)
+		if err != nil {
+			return nil, fmt.Errorf("decode jwks modulus: %w", err)
+		}
+		exponent, err := base64.RawURLEncoding.DecodeString(key.E)
+		if err != nil {
+			return nil, fmt.Errorf("decode jwks exponent: %w", err)
+		}
+		n := new(big.Int).SetBytes(modulus)
+		e := new(big.Int).SetBytes(exponent)
+		if !e.IsInt64() || e.Int64() <= 0 {
+			return nil, errors.New("jwks exponent is invalid")
+		}
+		return &rsa.PublicKey{
+			N: n,
+			E: int(e.Int64()),
+		}, nil
+	}
+	return nil, errors.New("jwks response missing RSA signing key")
 }
 
 func parseAndValidateToken(tokenString string, publicKey any, expectedIssuer, expectedAudience string) (*tokenClaims, error) {

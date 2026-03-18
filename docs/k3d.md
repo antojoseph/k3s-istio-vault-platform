@@ -8,7 +8,7 @@ This profile runs the platform stack inside Docker using `k3d`.
 - `kube-vip` and `MetalLB` are not used.
 - Istio ingress is exposed through the `k3d` load balancer on host ports `8080` and `8443`.
 - Vault is reduced to `3` replicas and uses the default `local-path` storage class.
-- `bootstrap/k3d-up.sh` builds and imports the local `codex/oauth-svid-as:dev` and `codex/secret-runtime:dev` images.
+- `bootstrap/k3d-up.sh` builds and imports the local `codex/oauth-svid-as:dev`, `codex/secret-runtime:dev`, and `codex/vault-softhsm:dev` images.
 
 ## Bootstrap
 
@@ -32,4 +32,5 @@ curl -H 'Host: payments.internal.example.com' http://127.0.0.1:8080/
 
 - This profile is for local or CI use, not for control-plane HA.
 - Data stored in the cluster is only as durable as the Docker host and local `k3d` node volumes.
-- Vault OSS in the Docker profile stays on the software seal. `pkcs11` sealing requires the Vault Enterprise HSM binary, so local SoftHSM is not enabled by default.
+- The Secret Store chart generates the Postgres password and OAuth signing key on first install if those secrets do not already exist.
+- Vault OSS in the Docker profile still uses the software seal. The `k3d` profile runs a SoftHSM-capable Vault image so the PKCS#11 seam is present, but `pkcs11` sealing still requires the Vault Enterprise HSM binary.

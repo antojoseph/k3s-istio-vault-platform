@@ -2,11 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -62,10 +58,12 @@ type runtimeServerConfig struct {
 	TrustDomain        string
 	OAuthIssuer        string
 	OAuthAudience      string
-	OAuthPublicKeyPath string
+	OAuthJWKSURL       string
+	OAuthServerID      string
 	PolicyPath         string
 	VaultAddress       string
 	VaultCACertPath    string
+	VaultServerName    string
 	VaultCertRole      string
 	TransitKeyPrefix   string
 }
@@ -89,6 +87,7 @@ type clientConfig struct {
 
 type tcpProxyConfig struct {
 	Mode             string
+	ListenNetwork    string
 	ListenAddr       string
 	UpstreamAddr     string
 	UpstreamSPIFFEID string
@@ -96,16 +95,20 @@ type tcpProxyConfig struct {
 }
 
 func loadRuntimeServerConfig() runtimeServerConfig {
+	trustDomain := getEnv("TRUST_DOMAIN", "cluster.local")
+	oauthIssuer := mustEnv("OAUTH_ISSUER")
 	return runtimeServerConfig{
 		ListenAddr:         getEnv("LISTEN_ADDR", ":8443"),
 		PostgresDSN:        mustEnv("POSTGRES_DSN"),
-		TrustDomain:        getEnv("TRUST_DOMAIN", "cluster.local"),
-		OAuthIssuer:        mustEnv("OAUTH_ISSUER"),
+		TrustDomain:        trustDomain,
+		OAuthIssuer:        oauthIssuer,
 		OAuthAudience:      getEnv("OAUTH_AUDIENCE", "secret-store-api"),
-		OAuthPublicKeyPath: getEnv("OAUTH_PUBLIC_KEY_PATH", "/etc/oauth/keys/public.pem"),
+		OAuthJWKSURL:       getEnv("OAUTH_JWKS_URL", strings.TrimRight(oauthIssuer, "/")+"/.well-known/jwks.json"),
+		OAuthServerID:      getEnv("OAUTH_SERVER_SPIFFE_ID", fmt.Sprintf("spiffe://%s/ns/secret-store/sa/oauth-svid-as", trustDomain)),
 		PolicyPath:         getEnv("POLICY_PATH", "/etc/oauth/policy/policy.json"),
 		VaultAddress:       mustEnv("VAULT_ADDR"),
 		VaultCACertPath:    getEnv("VAULT_CACERT", "/etc/vault/tls/ca.crt"),
+		VaultServerName:    getEnv("VAULT_SERVER_NAME", "vault.vault.svc.cluster.local"),
 		VaultCertRole:      getEnv("VAULT_CERT_ROLE", "secret-store-api"),
 		TransitKeyPrefix:   strings.TrimSpace(os.Getenv("TRANSIT_KEY_PREFIX")),
 	}
@@ -141,31 +144,12 @@ func loadTCPProxyConfig() tcpProxyConfig {
 	allowed := strings.Split(strings.TrimSpace(os.Getenv("PROXY_ALLOWED_SPIFFE_IDS")), ",")
 	return tcpProxyConfig{
 		Mode:             mode,
+		ListenNetwork:    strings.ToLower(getEnv("PROXY_LISTEN_NETWORK", "tcp")),
 		ListenAddr:       mustEnv("PROXY_LISTEN_ADDR"),
 		UpstreamAddr:     mustEnv("PROXY_UPSTREAM_ADDR"),
 		UpstreamSPIFFEID: strings.TrimSpace(os.Getenv("PROXY_UPSTREAM_SPIFFE_ID")),
 		AllowedSPIFFEIDs: allowed,
 	}
-}
-
-func loadRSAPublicKey(path string) (*rsa.PublicKey, error) {
-	keyBytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read public key: %w", err)
-	}
-	block, _ := pem.Decode(keyBytes)
-	if block == nil {
-		return nil, errors.New("public key missing PEM block")
-	}
-	publicKeyAny, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("parse public key: %w", err)
-	}
-	publicKey, ok := publicKeyAny.(*rsa.PublicKey)
-	if !ok {
-		return nil, errors.New("public key is not RSA")
-	}
-	return publicKey, nil
 }
 
 func mustEnv(key string) string {

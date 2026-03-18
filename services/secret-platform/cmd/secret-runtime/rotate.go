@@ -20,7 +20,7 @@ func runRotateOnce(ctx context.Context, source *workloadapi.X509Source) error {
 		return err
 	}
 
-	vaultClient, err := newVaultClient(cfg.VaultAddress, cfg.VaultCertRole, cfg.VaultCACertPath, source)
+	vaultClient, err := newVaultClient(cfg.VaultAddress, cfg.VaultServerName, cfg.VaultCertRole, cfg.VaultCACertPath, source)
 	if err != nil {
 		return err
 	}

@@ -19,6 +19,7 @@ import (
 
 type vaultClient struct {
 	address    string
+	serverName string
 	certRole   string
 	httpClient *http.Client
 
@@ -27,7 +28,7 @@ type vaultClient struct {
 	tokenValid time.Time
 }
 
-func newVaultClient(address, certRole, caPath string, source *workloadapi.X509Source) (*vaultClient, error) {
+func newVaultClient(address, serverName, certRole, caPath string, source *workloadapi.X509Source) (*vaultClient, error) {
 	caBytes, err := os.ReadFile(caPath)
 	if err != nil {
 		return nil, fmt.Errorf("read vault ca: %w", err)
@@ -40,8 +41,10 @@ func newVaultClient(address, certRole, caPath string, source *workloadapi.X509So
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsconfig.MTLSWebClientConfig(source, rootCAs)
 	transport.TLSClientConfig.MinVersion = tls.VersionTLS13
+	transport.TLSClientConfig.ServerName = serverName
 	client := &vaultClient{
 		address:    strings.TrimRight(address, "/"),
+		serverName: serverName,
 		certRole:   certRole,
 		httpClient: &http.Client{Transport: transport},
 	}

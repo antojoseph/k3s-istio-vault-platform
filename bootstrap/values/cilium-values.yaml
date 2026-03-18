@@ -1,5 +1,8 @@
 kubeProxyReplacement: false
 
+cni:
+  exclusive: false
+
 ipam:
   mode: kubernetes
 
@@ -15,4 +18,3 @@ hubble:
 
 prometheus:
   enabled: true
-

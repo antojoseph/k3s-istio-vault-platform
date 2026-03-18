@@ -104,7 +104,7 @@ func main() {
 		cfg:        cfg,
 		privateKey: privateKey,
 		publicKey:  publicKey,
-		kid:        "oauth-svid-as-dev",
+		kid:        keyIDForPublicKey(publicKey),
 		scopeByID:  scopeByID,
 	}
 
@@ -298,6 +298,15 @@ func clientSPIFFEID(r *http.Request, trustDomain string) (*x509.Certificate, str
 func certThumbprint(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.Raw)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func keyIDForPublicKey(publicKey *rsa.PublicKey) string {
+	der, err := x509.MarshalPKIXPublicKey(publicKey)
+	if err != nil {
+		return "oauth-svid-as"
+	}
+	sum := sha256.Sum256(der)
+	return base64.RawURLEncoding.EncodeToString(sum[:8])
 }
 
 func randomTokenID() (string, error) {

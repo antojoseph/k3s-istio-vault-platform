@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	"strings"
 
 	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/spiffeutil"
@@ -35,11 +36,12 @@ func runClientTCPProxy(ctx context.Context, source *workloadapi.X509Source, cfg 
 		return err
 	}
 
-	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	listener, cleanup, err := listenProxy(cfg.ListenNetwork, cfg.ListenAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", cfg.ListenAddr, err)
+		return fmt.Errorf("listen on %s (%s): %w", cfg.ListenAddr, cfg.ListenNetwork, err)
 	}
 	defer listener.Close()
+	defer cleanup()
 
 	go func() {
 		<-ctx.Done()
@@ -64,6 +66,9 @@ func runClientTCPProxy(ctx context.Context, source *workloadapi.X509Source, cfg 
 }
 
 func runServerTCPProxy(ctx context.Context, source *workloadapi.X509Source, cfg tcpProxyConfig) error {
+	if cfg.ListenNetwork != "" && cfg.ListenNetwork != "tcp" {
+		return fmt.Errorf("server proxy requires PROXY_LISTEN_NETWORK=tcp, got %q", cfg.ListenNetwork)
+	}
 	authorizer, err := spiffeutil.AuthorizerForStrings(cfg.AllowedSPIFFEIDs)
 	if err != nil {
 		return err
@@ -94,6 +99,32 @@ func runServerTCPProxy(ctx context.Context, source *workloadapi.X509Source, cfg 
 				log.Printf("tcp proxy server connection failed: %v", err)
 			}
 		}(conn)
+	}
+}
+
+func listenProxy(network, addr string) (net.Listener, func(), error) {
+	switch network {
+	case "", "tcp":
+		listener, err := net.Listen("tcp", addr)
+		return listener, func() {}, err
+	case "unix":
+		if err := os.Remove(addr); err != nil && !os.IsNotExist(err) {
+			return nil, nil, err
+		}
+		listener, err := net.Listen("unix", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := os.Chmod(addr, 0o660); err != nil {
+			_ = listener.Close()
+			_ = os.Remove(addr)
+			return nil, nil, err
+		}
+		return listener, func() {
+			_ = os.Remove(addr)
+		}, nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported PROXY_LISTEN_NETWORK %q", network)
 	}
 }
 
@@ -137,9 +168,12 @@ func copyBidirectional(left, right net.Conn) error {
 
 func copyOneWay(errCh chan<- error, dst, src net.Conn) {
 	_, err := io.Copy(dst, src)
-	if tcpConn, ok := dst.(*net.TCPConn); ok {
-		_ = tcpConn.CloseWrite()
-	} else {
+	switch conn := dst.(type) {
+	case *net.TCPConn:
+		_ = conn.CloseWrite()
+	case *net.UnixConn:
+		_ = conn.CloseWrite()
+	default:
 		_ = dst.Close()
 	}
 	errCh <- err

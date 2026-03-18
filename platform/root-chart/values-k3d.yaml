@@ -40,6 +40,9 @@ ingress:
 vault:
   replicas: 3
   storageSize: 10Gi
+  image:
+    repository: codex/vault-softhsm
+    tag: dev
 
 monitoring:
   alertmanagerReplicas: 1

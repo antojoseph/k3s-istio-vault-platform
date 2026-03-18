@@ -58,10 +58,6 @@ type encryptedSecret struct {
 
 func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	cfg := loadRuntimeServerConfig()
-	publicKey, err := loadRSAPublicKey(cfg.OAuthPublicKeyPath)
-	if err != nil {
-		return err
-	}
 	policy, err := authorization.Load(cfg.PolicyPath)
 	if err != nil {
 		return err
@@ -80,7 +76,16 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 		return err
 	}
 
-	vaultClient, err := newVaultClient(cfg.VaultAddress, cfg.VaultCertRole, cfg.VaultCACertPath, source)
+	oauthClient, err := newSPIFFEHTTPClient(source, cfg.OAuthServerID)
+	if err != nil {
+		return err
+	}
+	publicKey, err := fetchOAuthPublicKey(ctx, oauthClient, cfg.OAuthJWKSURL)
+	if err != nil {
+		return err
+	}
+
+	vaultClient, err := newVaultClient(cfg.VaultAddress, cfg.VaultServerName, cfg.VaultCertRole, cfg.VaultCACertPath, source)
 	if err != nil {
 		return err
 	}

@@ -31,22 +31,37 @@ spec:
               args:
                 - rotate-once
               env:
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-auth
+                      key: username
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-auth
+                      key: password
+                - name: PGDATABASE
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-auth
+                      key: database
                 - name: POSTGRES_DSN
-                  value: {{ printf "postgres://%s:%s@127.0.0.1:%d/%s?sslmode=disable" .Values.postgres.username .Values.postgres.password (int .Values.rotation.dbProxyPort) .Values.postgres.database | quote }}
+                  value: {{ printf "postgres://$(PGUSER):$(PGPASSWORD)@/$(PGDATABASE)?host=/var/run/secret-store-postgres&port=%d&sslmode=disable" (int .Values.rotation.dbProxyPort) | quote }}
                 - name: TRUST_DOMAIN
                   value: {{ .Values.trustDomain | quote }}
                 - name: OAUTH_ISSUER
                   value: {{ .Values.oauth.issuer | quote }}
                 - name: OAUTH_AUDIENCE
                   value: {{ .Values.oauth.audience | quote }}
-                - name: OAUTH_PUBLIC_KEY_PATH
-                  value: /etc/oauth/keys/public.pem
                 - name: POLICY_PATH
                   value: /etc/oauth/policy/policy.json
                 - name: VAULT_ADDR
                   value: {{ .Values.vault.address | quote }}
                 - name: VAULT_CACERT
                   value: /etc/vault/tls/ca.crt
+                - name: VAULT_SERVER_NAME
+                  value: vault.vault.svc.cluster.local
                 - name: VAULT_CERT_ROLE
                   value: {{ .Values.rotation.vaultCertAuthRole | quote }}
                 - name: TRANSIT_KEY_PREFIX
@@ -63,15 +78,14 @@ spec:
                 runAsUser: 65532
                 runAsGroup: 65532
               volumeMounts:
-                - name: oauth-signing-key
-                  mountPath: /etc/oauth/keys
-                  readOnly: true
                 - name: oauth-policy
                   mountPath: /etc/oauth/policy
                   readOnly: true
                 - name: vault-ca
                   mountPath: /etc/vault/tls
                   readOnly: true
+                - name: postgres-proxy-socket
+                  mountPath: /var/run/secret-store-postgres
                 - name: spiffe-workload-api
                   mountPath: /spiffe-workload-api
                   readOnly: true
@@ -83,8 +97,10 @@ spec:
               env:
                 - name: PROXY_MODE
                   value: client
+                - name: PROXY_LISTEN_NETWORK
+                  value: unix
                 - name: PROXY_LISTEN_ADDR
-                  value: {{ printf "127.0.0.1:%d" (int .Values.rotation.dbProxyPort) | quote }}
+                  value: {{ printf "/var/run/secret-store-postgres/.s.PGSQL.%d" (int .Values.rotation.dbProxyPort) | quote }}
                 - name: PROXY_UPSTREAM_ADDR
                   value: {{ printf "secret-store-postgres.%s.svc.cluster.local:%d" .Values.namespace (int .Values.postgres.proxyPort) | quote }}
                 - name: PROXY_UPSTREAM_SPIFFE_ID
@@ -99,19 +115,20 @@ spec:
                 runAsUser: 65532
                 runAsGroup: 65532
               volumeMounts:
+                - name: postgres-proxy-socket
+                  mountPath: /var/run/secret-store-postgres
                 - name: spiffe-workload-api
                   mountPath: /spiffe-workload-api
                   readOnly: true
           volumes:
-            - name: oauth-signing-key
-              secret:
-                secretName: oauth-signing-key
             - name: oauth-policy
               configMap:
                 name: oauth-policy
             - name: vault-ca
               configMap:
                 name: vault-ca
+            - name: postgres-proxy-socket
+              emptyDir: {}
             - name: spiffe-workload-api
               csi:
                 driver: csi.spiffe.io
