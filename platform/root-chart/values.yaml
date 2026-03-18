@@ -155,6 +155,8 @@ secretStore:
         export APP_PASSWORD='replace-me-before-production'
   authorization:
     subjects:
+      - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-store-api
+        scopes: []
       - spiffeID: spiffe://cluster.local/ns/prod-payments/sa/payments-api
         scopes:
           - secret:read:payments/prod/api/*
