@@ -5,6 +5,7 @@
 - Copy `bootstrap/cluster.env.example` to `bootstrap/cluster.env` for host installs, or `bootstrap/k3d.env.example` to `bootstrap/k3d.env` for Docker installs.
 - Label worker nodes for ingress and Vault placement if you use the host profile.
 - Replace `payments.internal.example.com` in the sample workload before exposing it.
+- Treat manual Vault init and unseal as a bootstrap procedure, not the final production operating model.
 
 ## Bootstrap Order
 
@@ -16,6 +17,13 @@
 6. Run [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh) with `VAULT_TOKEN` set.
 7. Confirm that the `secret-store-seed` job has completed successfully.
 8. Apply the example workload and verify ingress.
+
+## Vault Bootstrap Guidance
+
+- Manual `init` and `unseal` are acceptable for day-0 bootstrap in this repo.
+- Keep the init output and unseal shares outside Kubernetes and outside Git.
+- Do not pass unseal keys on the shell command line when operating on shared systems; use interactive `vault operator unseal`.
+- For steady-state production operations, prefer external KMS/HSM-backed auto-unseal over repeated manual unseal handling.
 
 ## What Vault Bootstrap Does
 
