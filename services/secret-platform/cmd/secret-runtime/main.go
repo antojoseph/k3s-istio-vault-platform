@@ -58,6 +58,8 @@ type runtimeServerConfig struct {
 	VaultAddress       string
 	VaultCACertPath    string
 	VaultCertRole      string
+	VaultJWTAuthRole   string
+	VaultJWTAudience   string
 	TransitKeyPrefix   string
 }
 
@@ -86,6 +88,8 @@ func loadRuntimeServerConfig() runtimeServerConfig {
 		VaultAddress:       mustEnv("VAULT_ADDR"),
 		VaultCACertPath:    getEnv("VAULT_CACERT", "/etc/vault/tls/ca.crt"),
 		VaultCertRole:      getEnv("VAULT_CERT_ROLE", "secret-store-api"),
+		VaultJWTAuthRole:   strings.TrimSpace(os.Getenv("VAULT_JWT_AUTH_ROLE")),
+		VaultJWTAudience:   getEnv("VAULT_JWT_AUDIENCE", "vault"),
 		TransitKeyPrefix:   strings.TrimSpace(os.Getenv("TRANSIT_KEY_PREFIX")),
 	}
 }

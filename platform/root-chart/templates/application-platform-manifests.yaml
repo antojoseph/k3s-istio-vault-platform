@@ -17,6 +17,8 @@ spec:
     helm:
       releaseName: platform-manifests
       values: |
+        cluster:
+          domain: {{ .Values.cluster.domain | quote }}
         appNamespaces:
 {{ toYaml (concat .Values.namespaces.meshEnabled .Values.namespaces.app) | indent 10 }}
         vault:

@@ -108,7 +108,7 @@ spire:
   namespaces:
     server: spire-server
     system: spire-system
-  oidcDiscoveryProviderEnabled: false
+  oidcDiscoveryProviderEnabled: true
 
 secretStore:
   namespace: secret-store
@@ -132,6 +132,8 @@ secretStore:
       tag: latest
     vaultAddress: https://vault.vault.svc.cluster.local:8200
     vaultCertAuthRole: secret-store-api
+    vaultJWTAuthRole: secret-store-api
+    vaultJWTAudience: vault
     transitKeyPrefix: payments-prod
   bootstrap:
     sampleSecret:

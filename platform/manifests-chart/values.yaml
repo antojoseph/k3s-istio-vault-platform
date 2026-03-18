@@ -1,3 +1,6 @@
+cluster:
+  domain: cluster.local
+
 appNamespaces:
   - prod-core
   - prod-payments

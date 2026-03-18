@@ -52,16 +52,22 @@ spec:
             - name: TRUST_DOMAIN
               value: {{ .Values.trustDomain | quote }}
             - name: SPIFFE_ENDPOINT_SOCKET
-              value: unix:///spiffe-workload-api/agent.sock
+              value: unix:///spiffe-workload-api/socket
           ports:
             - name: https
               containerPort: 8443
           readinessProbe:
             tcpSocket:
               port: 8443
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 6
           livenessProbe:
             tcpSocket:
               port: 8443
+            initialDelaySeconds: 45
+            periodSeconds: 10
+            failureThreshold: 6
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

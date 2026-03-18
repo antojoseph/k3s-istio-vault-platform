@@ -44,7 +44,7 @@ spec:
             - name: OUTPUT_PATH
               value: /run/secrets/app.env
             - name: SPIFFE_ENDPOINT_SOCKET
-              value: unix:///spiffe-workload-api/agent.sock
+              value: unix:///spiffe-workload-api/socket
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

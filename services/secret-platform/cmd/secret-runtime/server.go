@@ -70,10 +70,11 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 		return err
 	}
 
-	vaultClient, err := newVaultClient(cfg.VaultAddress, cfg.VaultCertRole, cfg.VaultCACertPath, source)
+	vaultClient, err := newVaultClient(ctx, cfg.VaultAddress, cfg.VaultCertRole, cfg.VaultJWTAuthRole, cfg.VaultJWTAudience, cfg.VaultCACertPath, source)
 	if err != nil {
 		return err
 	}
+	defer vaultClient.Close()
 
 	server := &secretServer{
 		cfg:       cfg,

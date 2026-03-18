@@ -57,19 +57,29 @@ spec:
               value: /etc/vault/tls/ca.crt
             - name: VAULT_CERT_ROLE
               value: {{ .Values.vault.certAuthRole | quote }}
+            - name: VAULT_JWT_AUTH_ROLE
+              value: {{ .Values.vault.jwtAuthRole | quote }}
+            - name: VAULT_JWT_AUDIENCE
+              value: {{ .Values.vault.jwtAudience | quote }}
             - name: TRANSIT_KEY_PREFIX
               value: {{ .Values.vault.transitKeyPrefix | quote }}
             - name: SPIFFE_ENDPOINT_SOCKET
-              value: unix:///spiffe-workload-api/agent.sock
+              value: unix:///spiffe-workload-api/socket
           ports:
             - name: https
               containerPort: 8443
           readinessProbe:
             tcpSocket:
               port: 8443
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 6
           livenessProbe:
             tcpSocket:
               port: 8443
+            initialDelaySeconds: 45
+            periodSeconds: 10
+            failureThreshold: 6
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
