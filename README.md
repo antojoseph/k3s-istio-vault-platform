@@ -1,4 +1,4 @@
-# k3s + Istio + Vault Platform
+# k3s + Istio + Vault + SPIRE Secret Platform
 
 This repository bootstraps either a self-hosted production-style `k3s` cluster or a Docker-native `k3d` cluster with:
 
@@ -10,7 +10,10 @@ This repository bootstraps either a self-hosted production-style `k3s` cluster o
 - `MetalLB` for service `LoadBalancer` VIPs
 - `cert-manager` for internal PKI automation
 - `Istio` in sidecar mode
-- `Vault` with HA Raft storage and the Agent Injector
+- `SPIRE` for SPIFFE workload identity
+- `Vault` with HA Raft storage and Transit
+- a local `Secret Store API` backed by `Postgres`
+- a local OAuth token service that issues cert-bound tokens to SPIFFE-authenticated workloads
 
 The layout is opinionated toward a single-site cluster with three control-plane nodes and at least five workers.
 
@@ -19,15 +22,15 @@ The layout is opinionated toward a single-site cluster with three control-plane 
 - `bootstrap/` holds the scripts and templates used before Argo CD takes over.
 - `platform/root-chart/` is the app-of-apps chart rendered by the bootstrap root application.
 - `platform/manifests-chart/` contains local platform resources such as default service accounts and internal PKI.
-- `platform/metallb-resources-chart/` contains the `IPAddressPool` and `L2Advertisement`.
-- `platform/istio-security-chart/` contains the mesh-wide mTLS policy.
-- `platform/vault/` contains Vault bootstrap scripts and example policies.
-- `examples/` contains a sample workload that consumes a secret through the Vault Agent Injector.
+- `platform/secret-store-chart/` deploys Postgres, the OAuth SVID AS, the Secret Store API, and the seed job.
+- `platform/vault/` contains Vault bootstrap scripts and Transit policies.
+- `services/secret-platform/` contains the Go services and local Dockerfiles for the OAuth and Secret Store runtimes.
+- `examples/` contains a sample workload that consumes a secret through the Secret Store API.
 - `docs/` contains architecture and operations notes.
 
 ## Quick Start
 
-Prerequisites on the admin workstation: `kubectl`, `helm`, and `envsubst`.
+Prerequisites on the admin workstation: `kubectl`, `helm`, `envsubst`, and for `k3d`, `docker`.
 
 ### Host `k3s`
 
@@ -37,20 +40,20 @@ Prerequisites on the admin workstation: `kubectl`, `helm`, and `envsubst`.
 4. Join the remaining control-plane and worker nodes with [bootstrap/install-k3s-server.sh](/Users/fork/live/bootstrap/install-k3s-server.sh) and [bootstrap/install-k3s-agent.sh](/Users/fork/live/bootstrap/install-k3s-agent.sh).
 5. From an admin workstation, run [bootstrap/bootstrap-cilium.sh](/Users/fork/live/bootstrap/bootstrap-cilium.sh).
 6. From an admin workstation, run [bootstrap/bootstrap-argocd.sh](/Users/fork/live/bootstrap/bootstrap-argocd.sh).
-7. After Vault is healthy, initialize and configure it with the assets in [platform/vault](/Users/fork/live/platform/vault).
+7. Wait for `spire`, `vault`, and `secret-store` to become healthy in Argo CD.
+8. Initialize and unseal Vault, then run [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh).
 
 ### Docker `k3d`
 
-1. Copy [bootstrap/k3d.env.example](/Users/fork/live/bootstrap/k3d.env.example) to `bootstrap/k3d.env` and fill in the repo URL and token.
-2. Install `docker` and `k3d`.
-3. Run [bootstrap/k3d-up.sh](/Users/fork/live/bootstrap/k3d-up.sh).
-4. After Vault is healthy, initialize and configure it with the assets in [platform/vault](/Users/fork/live/platform/vault).
+1. Copy [bootstrap/k3d.env.example](/Users/fork/live/bootstrap/k3d.env.example) to `bootstrap/k3d.env` and fill in the repo URL and revision.
+2. Run [bootstrap/k3d-up.sh](/Users/fork/live/bootstrap/k3d-up.sh).
+3. Wait for `spire`, `vault`, and `secret-store` to become healthy in Argo CD.
+4. Initialize and unseal Vault, then run [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh).
 5. Delete the Docker cluster with [bootstrap/k3d-down.sh](/Users/fork/live/bootstrap/k3d-down.sh) when you are done.
 
 ## Notes
 
-- The default Kubernetes version is pinned to `v1.33.7+k3s1` to stay inside the documented support windows for the main control-plane add-ons in this stack.
-- Cilium is bootstrapped outside Argo CD because `k3s` is installed with Flannel disabled and Argo CD itself needs a functioning CNI before GitOps can start.
-- The `k3d` profile is intentionally lighter than the host profile: it disables MetalLB, scales Argo CD and cert-manager down, and uses three Vault replicas by default.
-- The repo bootstraps an internal CA for Vault TLS. Replace it with your organization PKI before internet-facing or regulated production use.
-- The sample Vault consumer under [examples/secret-consumer](/Users/fork/live/examples/secret-consumer) is intentionally narrow and should be cloned per workload namespace.
+- The `k3d` bootstrap builds the local `codex/oauth-svid-as:dev` and `codex/secret-runtime:dev` images and imports them into the cluster automatically.
+- Vault is no longer the consumer-facing secret store. Runtime secret reads go through the `Secret Store API`, which stores ciphertext in Postgres and uses Vault Transit only for DEK wrap and unwrap operations.
+- The sample workload under [examples/secret-consumer](/Users/fork/live/examples/secret-consumer) uses a SPIFFE CSI volume, mTLS to the OAuth and Secret Store services, and a tmpfs secret volume.
+- The repo still defaults to software-only sealing for Vault. External KMS or HSM integration remains a follow-up if you need literal KEKs rooted outside the cluster.

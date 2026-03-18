@@ -1,0 +1,92 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: oauth-svid-as
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app: oauth-svid-as
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oauth-svid-as
+  namespace: {{ .Values.namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oauth-svid-as
+  template:
+    metadata:
+      labels:
+        app: oauth-svid-as
+    spec:
+      serviceAccountName: oauth-svid-as
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: oauth-svid-as
+          image: {{ printf "%s:%s" .Values.oauth.image.repository .Values.oauth.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: LISTEN_ADDR
+              value: :8443
+            - name: OAUTH_ISSUER
+              value: {{ .Values.oauth.issuer | quote }}
+            - name: OAUTH_AUDIENCE
+              value: {{ .Values.oauth.audience | quote }}
+            - name: TOKEN_TTL
+              value: {{ .Values.oauth.tokenTTL | quote }}
+            - name: POLICY_PATH
+              value: /etc/oauth/policy/policy.json
+            - name: SIGNING_KEY_PATH
+              value: /etc/oauth/keys/private.pem
+            - name: TRUST_DOMAIN
+              value: {{ .Values.trustDomain | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/agent.sock
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+          livenessProbe:
+            tcpSocket:
+              port: 8443
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
+            - name: oauth-signing-key
+              mountPath: /etc/oauth/keys
+              readOnly: true
+            - name: oauth-policy
+              mountPath: /etc/oauth/policy
+              readOnly: true
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: oauth-signing-key
+          secret:
+            secretName: oauth-signing-key
+        - name: oauth-policy
+          configMap:
+            name: oauth-policy
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

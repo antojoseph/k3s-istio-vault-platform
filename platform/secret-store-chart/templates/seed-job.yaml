@@ -1,0 +1,64 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: secret-store-seed
+  namespace: {{ .Values.namespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app: secret-store-seed
+    spec:
+      serviceAccountName: secret-store-seed
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: {{ printf "%s:%s" .Values.runtime.image.repository .Values.runtime.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - seed
+          env:
+            - name: OAUTH_TOKEN_URL
+              value: https://oauth-svid-as.{{ .Values.namespace }}.svc.cluster.local:8443/oauth2/token
+            - name: SECRET_STORE_URL
+              value: https://secret-store-api.{{ .Values.namespace }}.svc.cluster.local:8443
+            - name: TRUST_DOMAIN
+              value: {{ .Values.trustDomain | quote }}
+            - name: SECRET_TENANT
+              value: {{ .Values.bootstrap.sampleSecret.tenant | quote }}
+            - name: SECRET_ENVIRONMENT
+              value: {{ .Values.bootstrap.sampleSecret.environment | quote }}
+            - name: SECRET_APP
+              value: {{ .Values.bootstrap.sampleSecret.app | quote }}
+            - name: SECRET_NAME
+              value: {{ .Values.bootstrap.sampleSecret.name | quote }}
+            - name: SECRET_VALUE
+              value: |
+{{ .Values.bootstrap.sampleSecret.value | indent 16 }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/agent.sock
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

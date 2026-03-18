@@ -3,6 +3,10 @@ apps:
     enabled: false
   monitoring:
     enabled: true
+  spire:
+    enabled: true
+  secretStore:
+    enabled: true
 
 namespaces:
   system:
@@ -19,6 +23,9 @@ certManager:
 
 istio:
   pilotReplicaCount: 1
+  cni:
+    excludeNamespaces:
+      - kube-system
 
 ingress:
   service:
@@ -38,3 +45,15 @@ monitoring:
   alertmanagerReplicas: 1
   prometheusReplicas: 1
   retention: 3d
+
+secretStore:
+  oauth:
+    image:
+      repository: codex/oauth-svid-as
+      tag: dev
+  runtime:
+    image:
+      repository: codex/secret-runtime
+      tag: dev
+  postgres:
+    storageSize: 2Gi

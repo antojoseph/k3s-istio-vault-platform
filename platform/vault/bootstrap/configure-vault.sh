@@ -3,8 +3,15 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
-POLICY_FILE=${POLICY_FILE:-"$REPO_ROOT/platform/vault/policies/prod-payments-payments-api.hcl"}
+POLICY_FILE=${POLICY_FILE:-"$REPO_ROOT/platform/vault/policies/secret-store-transit.hcl"}
 VAULT_TOKEN=${VAULT_TOKEN:-}
+VAULT_CA_CONFIGMAP_NAME=${VAULT_CA_CONFIGMAP_NAME:-vault-ca}
+VAULT_CA_NAMESPACE_SELECTOR=${VAULT_CA_NAMESPACE_SELECTOR:-platform.codex.io/secret-consumers=true}
+SPIRE_NAMESPACE=${SPIRE_NAMESPACE:-spire-server}
+TRUST_DOMAIN=${TRUST_DOMAIN:-cluster.local}
+VAULT_CERT_ROLE=${VAULT_CERT_ROLE:-secret-store-api}
+TRANSIT_KEY_NAME=${TRANSIT_KEY_NAME:-payments-prod-api}
+SECRET_STORE_SPIFFE_ID=${SECRET_STORE_SPIFFE_ID:-spiffe://$TRUST_DOMAIN/ns/secret-store/sa/secret-store-api}
 
 command -v kubectl >/dev/null 2>&1 || {
   echo "kubectl is required" >&2
@@ -16,47 +23,65 @@ command -v kubectl >/dev/null 2>&1 || {
   exit 1
 }
 
-TOKEN_REVIEW_JWT=$(kubectl -n vault create token vault --duration=24h)
-KUBE_HOST=${KUBE_HOST:-https://kubernetes.default.svc:443}
-KUBE_CA_CERT=$(mktemp)
-trap 'rm -f "$KUBE_CA_CERT"' EXIT HUP INT TERM
+VAULT_CA_CERT=$(mktemp)
+SPIRE_BUNDLE=$(mktemp)
+trap 'rm -f "$VAULT_CA_CERT" "$SPIRE_BUNDLE"' EXIT HUP INT TERM
 
 if echo YQo= | base64 --decode >/dev/null 2>&1; then
-  kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode > "$KUBE_CA_CERT"
+  kubectl -n vault get secret vault-server-tls -o jsonpath='{.data.ca\.crt}' | base64 --decode > "$VAULT_CA_CERT"
 else
-  kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -D > "$KUBE_CA_CERT"
+  kubectl -n vault get secret vault-server-tls -o jsonpath='{.data.ca\.crt}' | base64 -D > "$VAULT_CA_CERT"
 fi
 
-KUBE_CA_CERT_B64=$(base64 < "$KUBE_CA_CERT" | tr -d '\n')
 POLICY_B64=$(base64 < "$POLICY_FILE" | tr -d '\n')
 
+SPIRE_SERVER_POD=$(kubectl -n "$SPIRE_NAMESPACE" get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep '^spire-server' | head -n1)
+[ -n "$SPIRE_SERVER_POD" ] || {
+  echo "unable to find a spire-server pod in namespace $SPIRE_NAMESPACE" >&2
+  exit 1
+}
+
+kubectl -n "$SPIRE_NAMESPACE" exec "$SPIRE_SERVER_POD" -- /opt/spire/bin/spire-server bundle show -format pem > "$SPIRE_BUNDLE"
+SPIRE_BUNDLE_B64=$(base64 < "$SPIRE_BUNDLE" | tr -d '\n')
+
+{
+  kubectl get ns -l "$VAULT_CA_NAMESPACE_SELECTOR" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+  printf '%s\n' secret-store
+} | sort -u | while IFS= read -r namespace; do
+  [ -n "$namespace" ] || continue
+  kubectl -n "$namespace" create configmap "$VAULT_CA_CONFIGMAP_NAME" \
+    --from-file=ca.crt="$VAULT_CA_CERT" \
+    --dry-run=client \
+    -o yaml | kubectl apply -f -
+done
+
 kubectl -n vault exec vault-0 -- sh -lc "
+  set -eu
   export VAULT_ADDR=https://vault-0.vault-internal.vault.svc.cluster.local:8200
   export VAULT_CACERT=/vault/userconfig/tls/ca.crt
   export VAULT_TOKEN='${VAULT_TOKEN}'
-  echo '${KUBE_CA_CERT_B64}' | base64 -d > /tmp/kube-ca.crt
-  echo '${POLICY_B64}' | base64 -d > /tmp/prod-payments-payments-api.hcl
+  echo '${POLICY_B64}' | base64 -d | sed 's/__TRANSIT_KEY_NAME__/${TRANSIT_KEY_NAME}/g' > /tmp/secret-store-transit.hcl
+  echo '${SPIRE_BUNDLE_B64}' | base64 -d > /tmp/spire-bundle.pem
 
-  vault auth enable kubernetes || true
+  vault secrets enable transit || true
+  vault auth enable cert || true
 
-  vault write auth/kubernetes/config \
-    kubernetes_host='${KUBE_HOST}' \
-    kubernetes_ca_cert=@/tmp/kube-ca.crt \
-    token_reviewer_jwt='${TOKEN_REVIEW_JWT}'
+  vault policy write secret-store-transit /tmp/secret-store-transit.hcl
 
-  vault secrets enable -path=kv-prod kv-v2 || true
-  vault secrets enable -path=kv-stage kv-v2 || true
-  vault secrets enable -path=kv-dev kv-v2 || true
+  vault read transit/keys/${TRANSIT_KEY_NAME} >/dev/null 2>&1 || \
+    vault write -f transit/keys/${TRANSIT_KEY_NAME} type='aes256-gcm96'
 
-  vault policy write prod-payments-payments-api /tmp/prod-payments-payments-api.hcl
+  vault write auth/cert/certs/${VAULT_CERT_ROLE} \
+    certificate=@/tmp/spire-bundle.pem \
+    allowed_uri_sans='${SECRET_STORE_SPIFFE_ID}' \
+    token_policies='secret-store-transit' \
+    token_ttl='15m' \
+    token_max_ttl='1h' \
+    token_no_default_policy='true' \
+    token_type='service'
 
-  vault write auth/kubernetes/role/prod-payments-payments-api \
-    bound_service_account_names='payments-api' \
-    bound_service_account_namespaces='prod-payments' \
-    token_policies='prod-payments-payments-api' \
-    ttl='1h'
-
-  vault kv put kv-prod/payments/api/app \
-    APP_USERNAME='payments-api' \
-    APP_PASSWORD='replace-me-before-production'
+  vault audit list | grep -q '^stdout/' || \
+    vault audit enable -path=stdout file file_path='stdout'
+  vault audit list | grep -q '^disk/' || \
+    vault audit enable -path=disk file file_path='/vault/audit/audit.log' mode='0600'
 "

@@ -1,0 +1,62 @@
+{{- if .Values.apps.spire.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: spire
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  project: platform
+  destination:
+    namespace: {{ .Values.spire.namespaces.server | quote }}
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://spiffe.github.io/helm-charts-hardened/
+    chart: spire
+    targetRevision: {{ .Values.versions.spireChart | quote }}
+    helm:
+      releaseName: spire
+      values: |
+        global:
+          k8s:
+            clusterDomain: {{ .Values.cluster.domain | quote }}
+          spire:
+            clusterName: {{ .Values.cluster.name | quote }}
+            trustDomain: {{ .Values.cluster.domain | quote }}
+            caSubject:
+              country: "US"
+              organization: "Codex Platform"
+              commonName: "SPIRE Root CA"
+            recommendations:
+              enabled: true
+            namespaces:
+              create: true
+              server:
+                name: {{ .Values.spire.namespaces.server | quote }}
+                create: true
+              system:
+                name: {{ .Values.spire.namespaces.system | quote }}
+                create: true
+          installAndUpgradeHooks:
+            enabled: false
+          deleteHooks:
+            enabled: false
+        spire-server:
+          controllerManager:
+            enabled: true
+            identities:
+              clusterSPIFFEIDs:
+                default: {}
+        spiffe-csi-driver:
+          enabled: true
+        spiffe-oidc-discovery-provider:
+          enabled: {{ .Values.spire.oidcDiscoveryProviderEnabled }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+{{- end }}

@@ -22,6 +22,8 @@ spec:
         vault:
           namespace: vault
           issuerName: {{ .Values.vault.issuerName | quote }}
+          allowedClientPrincipals:
+{{ toYaml .Values.vault.allowedClientPrincipals | indent 12 }}
           serviceDnsNames:
 {{ toYaml .Values.vault.serviceDnsNames | indent 12 }}
   syncPolicy:

@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: {{ .Values.namespace }}
+data:
+  01-init.sql: |
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oauth-policy
+  namespace: {{ .Values.namespace }}
+data:
+  policy.json: |
+    {
+      "subjects": [
+{{- range $index, $subject := .Values.authorization.subjects }}
+        {
+          "spiffeID": {{ $subject.spiffeID | quote }},
+          "scopes": [
+{{- range $scopeIndex, $scope := $subject.scopes }}
+            {{ $scope | quote }}{{ if lt $scopeIndex (sub (len $subject.scopes) 1) }},{{ end }}
+{{- end }}
+          ]
+        }{{ if lt $index (sub (len $.Values.authorization.subjects) 1) }},{{ end }}
+{{- end }}
+      ]
+    }

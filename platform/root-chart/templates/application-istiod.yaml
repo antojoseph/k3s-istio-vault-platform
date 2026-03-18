@@ -17,6 +17,8 @@ spec:
     helm:
       releaseName: istiod
       values: |
+        cni:
+          enabled: true
         pilot:
           replicaCount: {{ .Values.istio.pilotReplicaCount }}
         meshConfig:

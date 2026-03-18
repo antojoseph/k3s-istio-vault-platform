@@ -1,0 +1,90 @@
+trustDomain: cluster.local
+namespace: secret-store
+
+vault:
+  address: https://vault.vault.svc.cluster.local:8200
+  certAuthRole: secret-store-api
+  transitKeyPrefix: payments-prod
+
+postgres:
+  image:
+    repository: postgres
+    tag: 17.6-alpine
+  storageSize: 10Gi
+  username: secretstore
+  password: secretstore-dev-password
+  database: secretstore
+
+oauth:
+  image:
+    repository: codex/oauth-svid-as
+    tag: dev
+  tokenTTL: 5m
+  issuer: https://oauth-svid-as.secret-store.svc.cluster.local:8443
+  audience: secret-store-api
+  signingKey:
+    privatePEM: |
+      -----BEGIN PRIVATE KEY-----
+      MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC76dFFKpf5NNHU
+      tfSRISXKjuzs3SAziH0poSBRGizTY02UALs7PeM0ZimvgJ2PGLDcpOeZw8wsH+8v
+      RyBuLlOm6t0S4eNKHGB6mvuj8vR914snO2jFI/CCKGPPV3PHLZGCgiUPJeg+R4As
+      UNdmBfF75+C0Anpjf3v/27qbv9hC6NRihStfQuIhfrUJPR2kAtldGDOku26Z4BUf
+      izWdfJsIZm0/8dT5LxdA/Dz0rPV+QVWViSGclX0y5A42Bs6rigxNSTB/7vgMT2U6
+      Sg6FW3Rs1x5Bz/QtbWEleioX0z0GbsGdaSMK9tU/pi+PAMS+I9KlFcKgoou8I5lr
+      p+QWtprPAgMBAAECggEAIQwCQyU1+9wnqL5lJ97J/CD9lrxerOFsjZUqD0lIp9ZX
+      btdgFg+QtQbgft5iFyfS9sLDfj26Wuo00L4z/FyGVp0ISwlRxRdPelBmP9N63uS4
+      sqoWh1EGO4Wp4+1vzY/8fpSvusXCXa2KY4DGGMmjydQiJtYmuvfREVKNs1VeTYnC
+      AtmY1DOguJ+Q9jDT58lMe0qmnvtgjUcWrsTvhk/w53zZLkTc2ipWm16ppxICLBKK
+      IV4IOF0uswboJoLd4wynYFnvmwIsAarSc7i+XaZFGWHiRsCF9E45L3De341qT3Vs
+      QG+52uQ8FUGEU8nmjBxPy6gID2iTe8dAXLusm3aKuQKBgQD5fMHY9U6SApyRi56l
+      vosz3TsXe3PyuGyxcDyoI7E5XhZeSM6RmUTiwk0xNBnR4qizAqED5DKAUbEwcftv
+      vDLGmh2aU9RTF5jedLsX+llwC4z3FqXBco3RNSJgfasU5mQph5MC8yDJ1CiaJk4L
+      aA0ksr0Ou70H7vu4s983YdTQuQKBgQDA0ZTRZB0YYABd4/PesG6+qckCq6Omd88l
+      ftPOAZBQ5agUUNahYny3y1GoGxKKH6xD/7Tql2eStvBQ+rIax8rOwa25tkxxReZ3
+      sz2ZlvoX2Fr8YtIL+XkInGSTDVnbuFGtfUPsCZ5iAxf/N+TnVhd7LsbsTUbqSf2v
+      B+Z/TY+zxwKBgBcVpBofGJYKB9KvyI4tg1PZNI6HrcLXrbb9W59zLgLQ4eD3e6Wd
+      OPKCaAIVgA4bmuB1bdCeXM3iwTJqWYmNMGWP/Q06lHrbxBlRU750O7JSX0i9n7i2
+      kMi60eN7vUjByKLPGJs9Q9to9hjNUotbpVuv7i5e0K7bPg9pFU5ajwaBAoGAI8hA
+      98K+a4GVT9c3sIHJa3SSqv4zNndRZ8HriHVd1MVptatyySw/vNPsaWfsvtk13MCd
+      UFOckuuEGWMMnk+pYUkr9iTQdszkAh6vNcuAyeAKsn+cP0Cip2hueaOmo1HHRozS
+      iAEY9VNhpqk2v3+IiAGcRMnqeRwWCd9LdSBtpI0CgYEA7kOYHskI7O0f8OcJFSkr
+      GqxaWCzG1NzraquetGaMjUhZiGASYTFf5iaTqSVu2Cq77q6gD2X7OZrouyv2vg5V
+      8Xbk3H9+L0zF0C/maLpep6JScvOHkdyonLt5v0MctVj6qmHLpNnApm2bMzK0X1j8
+      VWAuWe3wNMsZCYDaUh90zaQ=
+      -----END PRIVATE KEY-----
+    publicPEM: |
+      -----BEGIN PUBLIC KEY-----
+      MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu+nRRSqX+TTR1LX0kSEl
+      yo7s7N0gM4h9KaEgURos02NNlAC7Oz3jNGYpr4Cdjxiw3KTnmcPMLB/vL0cgbi5T
+      purdEuHjShxgepr7o/L0fdeLJztoxSPwgihjz1dzxy2RgoIlDyXoPkeALFDXZgXx
+      e+fgtAJ6Y397/9u6m7/YQujUYoUrX0LiIX61CT0dpALZXRgzpLtumeAVH4s1nXyb
+      CGZtP/HU+S8XQPw89Kz1fkFVlYkhnJV9MuQONgbOq4oMTUkwf+74DE9lOkoOhVt0
+      bNceQc/0LW1hJXoqF9M9Bm7BnWkjCvbVP6YvjwDEviPSpRXCoKKLvCOZa6fkFraa
+      zwIDAQAB
+      -----END PUBLIC KEY-----
+
+runtime:
+  image:
+    repository: codex/secret-runtime
+    tag: dev
+
+bootstrap:
+  sampleSecret:
+    tenant: payments
+    environment: prod
+    app: api
+    name: env
+    value: |
+      export APP_USERNAME='payments-api'
+      export APP_PASSWORD='replace-me-before-production'
+
+authorization:
+  subjects:
+    - spiffeID: spiffe://cluster.local/ns/prod-payments/sa/payments-api
+      scopes:
+        - secret:read:payments/prod/api/*
+    - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-store-seed
+      scopes:
+        - secret:read:payments/prod/api/*
+        - secret:write:payments/prod/api/*
+        - secret:rotate:payments/prod/api/*

@@ -1,0 +1,27 @@
+{{- if .Values.apps.spire.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: spire-crds
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: platform
+  destination:
+    namespace: {{ .Values.spire.namespaces.server | quote }}
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://spiffe.github.io/helm-charts-hardened/
+    chart: spire-crds
+    targetRevision: {{ .Values.versions.spireChart | quote }}
+    helm:
+      releaseName: spire-crds
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+{{- end }}

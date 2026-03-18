@@ -1,0 +1,15 @@
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: vault-client
+  namespace: {{ .Values.vault.namespace }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: vault
+      component: server
+  mtls:
+    mode: STRICT
+  portLevelMtls:
+    8201:
+      mode: DISABLE

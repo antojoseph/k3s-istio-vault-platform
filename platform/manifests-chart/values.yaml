@@ -7,6 +7,9 @@ appNamespaces:
 vault:
   namespace: vault
   issuerName: platform-internal-ca
+  allowedClientPrincipals:
+    - cluster.local/ns/vault/sa/vault
+    - cluster.local/ns/prod-payments/sa/payments-api
   serviceDnsNames:
     - vault.vault.svc
     - vault.vault.svc.cluster.local
@@ -18,4 +21,3 @@ vault:
     - vault-internal.vault.svc.cluster.local
     - "*.vault-internal.vault.svc"
     - "*.vault-internal.vault.svc.cluster.local"
-

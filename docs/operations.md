@@ -2,28 +2,40 @@
 
 ## Day-0 Tasks
 
-- Copy `bootstrap/cluster.env.example` to `bootstrap/cluster.env` and set the site values.
-- Label at least five worker nodes with `platform.codex.io/vault-node=true` if you later add Vault node selectors.
-- Label at least two worker nodes with `platform.codex.io/ingress-node=true` if you later add ingress node selectors.
-- Replace `payments.internal.example.com` in the example workload before exposing it.
+- Copy `bootstrap/cluster.env.example` to `bootstrap/cluster.env` for host installs, or `bootstrap/k3d.env.example` to `bootstrap/k3d.env` for Docker installs.
+- Label worker nodes for ingress and Vault placement if you use the host profile.
+- Replace `payments.internal.example.com` in the sample workload before exposing it.
 
 ## Bootstrap Order
 
-1. Install the first `k3s` server with `bootstrap/install-k3s-server.sh init`.
-2. Render `kube-vip` to `/var/lib/rancher/k3s/server/manifests/kube-vip.yaml`.
-3. Join the other server nodes and worker nodes.
-4. Bootstrap Cilium.
-5. Bootstrap Argo CD.
-6. Initialize and configure Vault.
+1. Install the base `k3s` cluster.
+2. Bootstrap `Cilium`.
+3. Bootstrap `Argo CD`.
+4. Wait for `spire-crds`, `spire`, `vault`, and `secret-store` to become healthy.
+5. Initialize and unseal Vault.
+6. Run [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh) with `VAULT_TOKEN` set.
+7. Confirm that the `secret-store-seed` job has completed successfully.
+8. Apply the example workload and verify ingress.
+
+## What Vault Bootstrap Does
+
+The Vault bootstrap script now configures:
+
+- `transit`
+- `cert` auth for the `secret-store-api` SPIFFE identity
+- the `payments-prod-api` transit key used by the sample secret path
+- dual Vault audit devices
+- a `vault-ca` `ConfigMap` in `secret-store` and any namespace labeled `platform.codex.io/secret-consumers=true`
 
 ## Docker Profile
 
-- Copy `bootstrap/k3d.env.example` to `bootstrap/k3d.env`.
-- Run `bootstrap/k3d-up.sh` to create the `k3d` cluster, install Cilium, and bootstrap Argo CD.
-- Use `bootstrap/k3d-down.sh` to remove the Docker cluster.
+- `bootstrap/k3d-up.sh` builds the local OAuth and Secret Store images before creating the cluster.
+- After the cluster is created, the script imports those images into `k3d` and then bootstraps Cilium and Argo CD.
+- Re-run `bootstrap/build-local-images.sh` if you change the Go services and want to refresh the local images.
 
 ## Restore Guidance
 
 - Restore Kubernetes first from the control-plane snapshot path used by your `k3s` backup workflow.
 - Restore Vault from a Raft snapshot into an isolated cluster before attempting an in-place recovery.
+- Restore Postgres from a database backup or volume snapshot before reconciling the Secret Store API.
 - Reconcile Argo CD last so that the cluster state returns to the declared Git state.

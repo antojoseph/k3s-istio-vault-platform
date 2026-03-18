@@ -7,7 +7,8 @@ This directory contains the day-0 assets needed after the Vault StatefulSet is h
 1. Wait for the `vault` application in Argo CD to become healthy.
 2. Initialize the cluster manually and store the recovery material outside Kubernetes.
 3. Unseal the Vault pods.
-4. Run [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh) from an admin workstation.
+4. Wait for `spire` to become healthy.
+5. Run [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh) from an admin workstation with a root or bootstrap token in `VAULT_TOKEN`.
 
 ## Manual Initialization
 
@@ -31,8 +32,27 @@ kubectl -n vault exec vault-0 -- sh -lc '
 '
 ```
 
+## What The Bootstrap Script Configures
+
+- Exports the SPIRE trust bundle from the `spire-server` pod.
+- Enables `transit`.
+- Enables `cert` auth and binds the `secret-store-api` SPIFFE identity to the `secret-store-transit` policy.
+- Creates the sample `payments-prod-api` transit key if it does not already exist.
+- Enables two audit devices:
+  - `stdout` for cluster log shipping
+  - `/vault/audit/audit.log` on the mounted audit volume
+- Syncs the Vault server CA certificate into `secret-store` and any namespace labeled `platform.codex.io/secret-consumers=true` as a `vault-ca` `ConfigMap`.
+
+## Transit Pattern
+
+Use `transit` for application-layer envelope encryption when ciphertext lives outside Vault.
+
+1. The Secret Store API requests a fresh datakey from `transit/datakey/plaintext/<key>`.
+2. The API encrypts the payload locally with AES-GCM and stores ciphertext, wrapped DEK, nonce, AAD, and key-version metadata in Postgres.
+3. The API decrypts by sending the wrapped DEK through `transit/decrypt/<key>`.
+
 ## Production Follow-Up
 
 - Replace the bootstrap self-signed CA in [platform/manifests-chart/templates/internal-pki.yaml](/Users/fork/live/platform/manifests-chart/templates/internal-pki.yaml) with your organization PKI before go-live.
-- Add an HSM-backed `seal` stanza if you are running Vault Enterprise with PKCS#11.
+- Add a KMS- or HSM-backed `seal` stanza through the `vault.sealConfig` value if you need KEKs rooted outside the cluster.
 - Create snapshots of the Raft storage on a schedule and test restores into an isolated cluster.

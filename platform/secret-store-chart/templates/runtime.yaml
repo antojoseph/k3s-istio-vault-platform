@@ -1,0 +1,100 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: secret-store-api
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app: secret-store-api
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secret-store-api
+  namespace: {{ .Values.namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: secret-store-api
+  template:
+    metadata:
+      labels:
+        app: secret-store-api
+    spec:
+      serviceAccountName: secret-store-api
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: secret-runtime
+          image: {{ printf "%s:%s" .Values.runtime.image.repository .Values.runtime.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - server
+          env:
+            - name: LISTEN_ADDR
+              value: :8443
+            - name: POSTGRES_DSN
+              value: {{ printf "postgres://%s:%s@secret-store-postgres.%s.svc.cluster.local:5432/%s?sslmode=disable" .Values.postgres.username .Values.postgres.password .Values.namespace .Values.postgres.database | quote }}
+            - name: TRUST_DOMAIN
+              value: {{ .Values.trustDomain | quote }}
+            - name: OAUTH_ISSUER
+              value: {{ .Values.oauth.issuer | quote }}
+            - name: OAUTH_AUDIENCE
+              value: {{ .Values.oauth.audience | quote }}
+            - name: OAUTH_PUBLIC_KEY_PATH
+              value: /etc/oauth/keys/public.pem
+            - name: VAULT_ADDR
+              value: {{ .Values.vault.address | quote }}
+            - name: VAULT_CACERT
+              value: /etc/vault/tls/ca.crt
+            - name: VAULT_CERT_ROLE
+              value: {{ .Values.vault.certAuthRole | quote }}
+            - name: TRANSIT_KEY_PREFIX
+              value: {{ .Values.vault.transitKeyPrefix | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/agent.sock
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+          livenessProbe:
+            tcpSocket:
+              port: 8443
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
+            - name: oauth-signing-key
+              mountPath: /etc/oauth/keys
+              readOnly: true
+            - name: vault-ca
+              mountPath: /etc/vault/tls
+              readOnly: true
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: oauth-signing-key
+          secret:
+            secretName: oauth-signing-key
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

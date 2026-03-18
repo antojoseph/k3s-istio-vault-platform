@@ -1,0 +1,22 @@
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: vault-client
+  namespace: {{ .Values.vault.namespace }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: vault
+      component: server
+  action: ALLOW
+  rules:
+    - from:
+{{- range .Values.vault.allowedClientPrincipals }}
+        - source:
+            principals:
+              - {{ . | quote }}
+{{- end }}
+      to:
+        - operation:
+            ports:
+              - "8200"

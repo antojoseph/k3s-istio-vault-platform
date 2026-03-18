@@ -11,6 +11,7 @@ versions:
   metallbChart: 0.15.2
   certManagerChart: v1.20.0
   istioChart: 1.28.5
+  spireChart: 0.27.0
   vaultChart: 0.32.0
   kubePrometheusStackChart: 80.13.3
 
@@ -18,6 +19,10 @@ apps:
   metallb:
     enabled: true
   monitoring:
+    enabled: true
+  spire:
+    enabled: true
+  secretStore:
     enabled: true
 
 network:
@@ -33,6 +38,9 @@ certManager:
 
 istio:
   pilotReplicaCount: 2
+  cni:
+    excludeNamespaces:
+      - kube-system
 
 ingress:
   service:
@@ -68,12 +76,17 @@ namespaces:
     - prod-payments
     - stage-platform
   app:
+    - secret-store
     - dev-sandbox
 
 vault:
   replicas: 5
   storageSize: 50Gi
   issuerName: platform-internal-ca
+  sealConfig: ""
+  allowedClientPrincipals:
+    - cluster.local/ns/vault/sa/vault
+    - cluster.local/ns/secret-store/sa/secret-store-api
   serviceDnsNames:
     - vault.vault.svc
     - vault.vault.svc.cluster.local
@@ -90,3 +103,52 @@ monitoring:
   alertmanagerReplicas: 3
   prometheusReplicas: 2
   retention: 15d
+
+spire:
+  namespaces:
+    server: spire-server
+    system: spire-system
+  oidcDiscoveryProviderEnabled: false
+
+secretStore:
+  namespace: secret-store
+  postgres:
+    image:
+      repository: postgres
+      tag: 17.6-alpine
+    storageSize: 10Gi
+    username: secretstore
+    database: secretstore
+  oauth:
+    image:
+      repository: registry.example.com/platform/oauth-svid-as
+      tag: latest
+    tokenTTL: 5m
+    issuer: https://oauth-svid-as.secret-store.svc.cluster.local:8443
+    audience: secret-store-api
+  runtime:
+    image:
+      repository: registry.example.com/platform/secret-runtime
+      tag: latest
+    vaultAddress: https://vault.vault.svc.cluster.local:8200
+    vaultCertAuthRole: secret-store-api
+    transitKeyPrefix: payments-prod
+  bootstrap:
+    sampleSecret:
+      tenant: payments
+      environment: prod
+      app: api
+      name: env
+      value: |
+        export APP_USERNAME='payments-api'
+        export APP_PASSWORD='replace-me-before-production'
+  authorization:
+    subjects:
+      - spiffeID: spiffe://cluster.local/ns/prod-payments/sa/payments-api
+        scopes:
+          - secret:read:payments/prod/api/*
+      - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-store-seed
+        scopes:
+          - secret:read:payments/prod/api/*
+          - secret:write:payments/prod/api/*
+          - secret:rotate:payments/prod/api/*
