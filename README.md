@@ -28,6 +28,13 @@ The layout is opinionated toward a single-site cluster with three control-plane 
 - `examples/` contains a sample workload that consumes a secret through the Secret Store API.
 - `docs/` contains architecture and operations notes.
 
+## Docs
+
+- [docs/current-state.md](/Users/fork/live/docs/current-state.md): what is implemented today, what was changed, what was validated, and what remains manual
+- [docs/architecture.md](/Users/fork/live/docs/architecture.md): runtime topology, secret flows, trust boundaries, and storage model
+- [docs/operations.md](/Users/fork/live/docs/operations.md): bootstrap order, Vault day-0 guidance, and restore notes
+- [docs/k3d.md](/Users/fork/live/docs/k3d.md): Docker-profile behavior and limits
+
 ## Prerequisites
 
 Admin workstation:
