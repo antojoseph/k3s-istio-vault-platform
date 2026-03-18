@@ -53,3 +53,14 @@ fi
 set -- "$@" --wait
 
 helm upgrade --install cilium "$@"
+
+use_hubble_relay_hostnetwork=${CILIUM_HUBBLE_RELAY_HOSTNETWORK:-}
+if [ -z "$use_hubble_relay_hostnetwork" ] && [ -n "${K3D_K3S_IMAGE:-}" ]; then
+  use_hubble_relay_hostnetwork=true
+fi
+
+if [ "$use_hubble_relay_hostnetwork" = "true" ]; then
+  kubectl -n kube-system patch deployment hubble-relay \
+    --type=merge \
+    --patch-file "$SCRIPT_DIR/manifests/hubble-relay-hostnetwork-patch.yaml" >/dev/null
+fi
