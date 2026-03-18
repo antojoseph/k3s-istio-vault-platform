@@ -20,7 +20,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatalf("usage: %s <server|seed|sync-env>", os.Args[0])
+		log.Fatalf("usage: %s <server|seed|sync-env|rotate-once|tcp-proxy>", os.Args[0])
 	}
 
 	ctx := context.Background()
@@ -43,6 +43,14 @@ func main() {
 		if err := runSyncEnv(ctx, source); err != nil {
 			log.Fatalf("run sync-env: %v", err)
 		}
+	case "rotate-once":
+		if err := runRotateOnce(ctx, source); err != nil {
+			log.Fatalf("run rotate-once: %v", err)
+		}
+	case "tcp-proxy":
+		if err := runTCPProxy(ctx, source); err != nil {
+			log.Fatalf("run tcp-proxy: %v", err)
+		}
 	default:
 		log.Fatalf("unknown subcommand %q", os.Args[1])
 	}
@@ -55,18 +63,20 @@ type runtimeServerConfig struct {
 	OAuthIssuer        string
 	OAuthAudience      string
 	OAuthPublicKeyPath string
+	PolicyPath         string
 	VaultAddress       string
 	VaultCACertPath    string
 	VaultCertRole      string
-	VaultJWTAuthRole   string
-	VaultJWTAudience   string
 	TransitKeyPrefix   string
 }
 
 type clientConfig struct {
 	TokenURL        string
 	SecretStoreURL  string
+	SecretStoreNS   string
 	TrustDomain     string
+	OAuthServerID   string
+	StoreServerID   string
 	SecretTenant    string
 	SecretEnv       string
 	SecretApp       string
@@ -77,6 +87,14 @@ type clientConfig struct {
 	RefreshInterval time.Duration
 }
 
+type tcpProxyConfig struct {
+	Mode             string
+	ListenAddr       string
+	UpstreamAddr     string
+	UpstreamSPIFFEID string
+	AllowedSPIFFEIDs []string
+}
+
 func loadRuntimeServerConfig() runtimeServerConfig {
 	return runtimeServerConfig{
 		ListenAddr:         getEnv("LISTEN_ADDR", ":8443"),
@@ -85,11 +103,10 @@ func loadRuntimeServerConfig() runtimeServerConfig {
 		OAuthIssuer:        mustEnv("OAUTH_ISSUER"),
 		OAuthAudience:      getEnv("OAUTH_AUDIENCE", "secret-store-api"),
 		OAuthPublicKeyPath: getEnv("OAUTH_PUBLIC_KEY_PATH", "/etc/oauth/keys/public.pem"),
+		PolicyPath:         getEnv("POLICY_PATH", "/etc/oauth/policy/policy.json"),
 		VaultAddress:       mustEnv("VAULT_ADDR"),
 		VaultCACertPath:    getEnv("VAULT_CACERT", "/etc/vault/tls/ca.crt"),
 		VaultCertRole:      getEnv("VAULT_CERT_ROLE", "secret-store-api"),
-		VaultJWTAuthRole:   strings.TrimSpace(os.Getenv("VAULT_JWT_AUTH_ROLE")),
-		VaultJWTAudience:   getEnv("VAULT_JWT_AUDIENCE", "vault"),
 		TransitKeyPrefix:   strings.TrimSpace(os.Getenv("TRANSIT_KEY_PREFIX")),
 	}
 }
@@ -99,10 +116,15 @@ func loadClientConfig() (clientConfig, error) {
 	if err != nil {
 		return clientConfig{}, fmt.Errorf("parse refresh interval: %w", err)
 	}
+	trustDomain := getEnv("TRUST_DOMAIN", "cluster.local")
+	secretStoreNS := getEnv("SECRET_STORE_NAMESPACE", "secret-store")
 	return clientConfig{
 		TokenURL:        mustEnv("OAUTH_TOKEN_URL"),
 		SecretStoreURL:  mustEnv("SECRET_STORE_URL"),
-		TrustDomain:     getEnv("TRUST_DOMAIN", "cluster.local"),
+		SecretStoreNS:   secretStoreNS,
+		TrustDomain:     trustDomain,
+		OAuthServerID:   getEnv("OAUTH_SERVER_SPIFFE_ID", fmt.Sprintf("spiffe://%s/ns/%s/sa/oauth-svid-as", trustDomain, secretStoreNS)),
+		StoreServerID:   getEnv("SECRET_STORE_SERVER_SPIFFE_ID", fmt.Sprintf("spiffe://%s/ns/%s/sa/secret-store-api", trustDomain, secretStoreNS)),
 		SecretTenant:    mustEnv("SECRET_TENANT"),
 		SecretEnv:       mustEnv("SECRET_ENVIRONMENT"),
 		SecretApp:       mustEnv("SECRET_APP"),
@@ -112,6 +134,18 @@ func loadClientConfig() (clientConfig, error) {
 		OutputPath:      strings.TrimSpace(os.Getenv("OUTPUT_PATH")),
 		RefreshInterval: refreshInterval,
 	}, nil
+}
+
+func loadTCPProxyConfig() tcpProxyConfig {
+	mode := strings.ToLower(getEnv("PROXY_MODE", "client"))
+	allowed := strings.Split(strings.TrimSpace(os.Getenv("PROXY_ALLOWED_SPIFFE_IDS")), ",")
+	return tcpProxyConfig{
+		Mode:             mode,
+		ListenAddr:       mustEnv("PROXY_LISTEN_ADDR"),
+		UpstreamAddr:     mustEnv("PROXY_UPSTREAM_ADDR"),
+		UpstreamSPIFFEID: strings.TrimSpace(os.Getenv("PROXY_UPSTREAM_SPIFFE_ID")),
+		AllowedSPIFFEIDs: allowed,
+	}
 }
 
 func loadRSAPublicKey(path string) (*rsa.PublicKey, error) {
@@ -168,5 +202,18 @@ func createDBPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)
 	}
-	return pool, nil
+	deadline := time.Now().Add(45 * time.Second)
+	for {
+		pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err = pool.Ping(pingCtx)
+		cancel()
+		if err == nil {
+			return pool, nil
+		}
+		if time.Now().After(deadline) {
+			pool.Close()
+			return nil, fmt.Errorf("ping postgres: %w", err)
+		}
+		time.Sleep(1 * time.Second)
+	}
 }

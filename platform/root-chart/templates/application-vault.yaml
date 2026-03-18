@@ -34,6 +34,11 @@ spec:
           dataStorage:
             enabled: true
             size: {{ .Values.vault.storageSize | quote }}
+{{- with .Values.vault.image.repository }}
+          image:
+            repository: {{ . | quote }}
+            tag: {{ $.Values.vault.image.tag | quote }}
+{{- end }}
           authDelegator:
             enabled: true
           serviceMonitor:
@@ -42,19 +47,32 @@ spec:
             VAULT_CACERT: /vault/userconfig/tls/ca.crt
             VAULT_TLSCERT: /vault/userconfig/tls/tls.crt
             VAULT_TLSKEY: /vault/userconfig/tls/tls.key
+{{- range $name, $value := .Values.vault.extraEnvironmentVars }}
+            {{ $name }}: {{ $value | quote }}
+{{- end }}
           annotations:
             sidecar.istio.io/inject: "true"
             traffic.sidecar.istio.io/excludeInboundPorts: "8201"
             traffic.sidecar.istio.io/excludeOutboundPorts: "8201"
+{{- with .Values.vault.extraInitContainers }}
+          extraInitContainers:
+{{ toYaml . | indent 12 }}
+{{- end }}
           volumes:
             - name: vault-server-tls
               secret:
                 defaultMode: 420
                 secretName: vault-server-tls
+{{- with .Values.vault.extraVolumes }}
+{{ toYaml . | indent 12 }}
+{{- end }}
           volumeMounts:
             - name: vault-server-tls
               mountPath: /vault/userconfig/tls
               readOnly: true
+{{- with .Values.vault.extraVolumeMounts }}
+{{ toYaml . | indent 12 }}
+{{- end }}
 {{- with .Values.placement.vaultNodeSelector }}
           nodeSelector:
 {{ toYaml . | indent 12 }}

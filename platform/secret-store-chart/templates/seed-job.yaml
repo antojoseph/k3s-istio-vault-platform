@@ -31,6 +31,10 @@ spec:
               value: https://oauth-svid-as.{{ .Values.namespace }}.svc.cluster.local:8443/oauth2/token
             - name: SECRET_STORE_URL
               value: https://secret-store-api.{{ .Values.namespace }}.svc.cluster.local:8443
+            - name: OAUTH_SERVER_SPIFFE_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/oauth-svid-as" .Values.trustDomain .Values.namespace | quote }}
+            - name: SECRET_STORE_SERVER_SPIFFE_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/secret-store-api" .Values.trustDomain .Values.namespace | quote }}
             - name: TRUST_DOMAIN
               value: {{ .Values.trustDomain | quote }}
             - name: SECRET_TENANT

@@ -42,7 +42,7 @@ spec:
             - name: LISTEN_ADDR
               value: :8443
             - name: POSTGRES_DSN
-              value: {{ printf "postgres://%s:%s@secret-store-postgres.%s.svc.cluster.local:5432/%s?sslmode=disable" .Values.postgres.username .Values.postgres.password .Values.namespace .Values.postgres.database | quote }}
+              value: {{ printf "postgres://%s:%s@127.0.0.1:%d/%s?sslmode=disable" .Values.postgres.username .Values.postgres.password (int .Values.runtime.dbProxyPort) .Values.postgres.database | quote }}
             - name: TRUST_DOMAIN
               value: {{ .Values.trustDomain | quote }}
             - name: OAUTH_ISSUER
@@ -51,16 +51,14 @@ spec:
               value: {{ .Values.oauth.audience | quote }}
             - name: OAUTH_PUBLIC_KEY_PATH
               value: /etc/oauth/keys/public.pem
+            - name: POLICY_PATH
+              value: /etc/oauth/policy/policy.json
             - name: VAULT_ADDR
               value: {{ .Values.vault.address | quote }}
             - name: VAULT_CACERT
               value: /etc/vault/tls/ca.crt
             - name: VAULT_CERT_ROLE
               value: {{ .Values.vault.certAuthRole | quote }}
-            - name: VAULT_JWT_AUTH_ROLE
-              value: {{ .Values.vault.jwtAuthRole | quote }}
-            - name: VAULT_JWT_AUDIENCE
-              value: {{ .Values.vault.jwtAudience | quote }}
             - name: TRANSIT_KEY_PREFIX
               value: {{ .Values.vault.transitKeyPrefix | quote }}
             - name: SPIFFE_ENDPOINT_SOCKET
@@ -91,9 +89,54 @@ spec:
             - name: oauth-signing-key
               mountPath: /etc/oauth/keys
               readOnly: true
+            - name: oauth-policy
+              mountPath: /etc/oauth/policy
+              readOnly: true
             - name: vault-ca
               mountPath: /etc/vault/tls
               readOnly: true
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+        - name: postgres-client-proxy
+          image: {{ printf "%s:%s" .Values.runtime.image.repository .Values.runtime.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - tcp-proxy
+          env:
+            - name: PROXY_MODE
+              value: client
+            - name: PROXY_LISTEN_ADDR
+              value: {{ printf ":%d" (int .Values.runtime.dbProxyPort) | quote }}
+            - name: PROXY_UPSTREAM_ADDR
+              value: {{ printf "secret-store-postgres.%s.svc.cluster.local:%d" .Values.namespace (int .Values.postgres.proxyPort) | quote }}
+            - name: PROXY_UPSTREAM_SPIFFE_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/secret-store-postgres" .Values.trustDomain .Values.namespace | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/socket
+          ports:
+            - name: postgres-mtls
+              containerPort: {{ int .Values.runtime.dbProxyPort }}
+          readinessProbe:
+            tcpSocket:
+              port: {{ int .Values.runtime.dbProxyPort }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: {{ int .Values.runtime.dbProxyPort }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
             - name: spiffe-workload-api
               mountPath: /spiffe-workload-api
               readOnly: true
@@ -101,6 +144,9 @@ spec:
         - name: oauth-signing-key
           secret:
             secretName: oauth-signing-key
+        - name: oauth-policy
+          configMap:
+            name: oauth-policy
         - name: vault-ca
           configMap:
             name: vault-ca

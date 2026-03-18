@@ -22,6 +22,10 @@ set -a
 . "$ENV_FILE"
 set +a
 
+: "${K3D_VAULT_SOFTHSM_DIR:=$SCRIPT_DIR/.k3d/${CLUSTER_NAME}/vault-softhsm}"
+mkdir -p "$K3D_VAULT_SOFTHSM_DIR"
+export K3D_VAULT_SOFTHSM_DIR
+
 for required_var in CLUSTER_NAME K3D_K3S_IMAGE K3D_AGENTS K3D_API_HOST K3D_API_PORT K3D_HTTP_PORT K3D_HTTPS_PORT K3D_SUBNET K3S_TOKEN CILIUM_CHART_VERSION GITOPS_REPO_URL GITOPS_TARGET_REVISION ARGOCD_CHART_VERSION CERT_MANAGER_CHART_VERSION ISTIO_CHART_VERSION SPIRE_CHART_VERSION VAULT_CHART_VERSION KUBE_PROMETHEUS_STACK_CHART_VERSION METALLB_CHART_VERSION VAULT_REPLICAS VAULT_STORAGE_SIZE OAUTH_IMAGE_REPOSITORY OAUTH_IMAGE_TAG SECRET_RUNTIME_IMAGE_REPOSITORY SECRET_RUNTIME_IMAGE_TAG; do
   eval "value=\${$required_var:-}"
   if [ -z "$value" ]; then
@@ -46,7 +50,7 @@ trap 'rm -f "$TMP_CONFIG"' EXIT HUP INT TERM
 envsubst < "$CONFIG_TEMPLATE" > "$TMP_CONFIG"
 
 k3d cluster create --config "$TMP_CONFIG"
-k3d image import -c "$CLUSTER_NAME" codex/oauth-svid-as:dev codex/secret-runtime:dev
+k3d image import -c "$CLUSTER_NAME" codex/oauth-svid-as:dev codex/secret-runtime:dev codex/vault-softhsm:dev
 kubectl config use-context "k3d-${CLUSTER_NAME}" >/dev/null
 
 ENV_FILE="$ENV_FILE" "$SCRIPT_DIR/bootstrap-cilium.sh"

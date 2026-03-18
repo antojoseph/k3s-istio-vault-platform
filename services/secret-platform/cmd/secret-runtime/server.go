@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/authorization"
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/spiffeutil"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
@@ -60,6 +62,14 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	if err != nil {
 		return err
 	}
+	policy, err := authorization.Load(cfg.PolicyPath)
+	if err != nil {
+		return err
+	}
+	peerAuthorizer, err := spiffeutil.AuthorizerForStrings(authorization.SubjectIDs(policy))
+	if err != nil {
+		return err
+	}
 	db, err := createDBPool(ctx, cfg.PostgresDSN)
 	if err != nil {
 		return err
@@ -70,7 +80,7 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 		return err
 	}
 
-	vaultClient, err := newVaultClient(ctx, cfg.VaultAddress, cfg.VaultCertRole, cfg.VaultJWTAuthRole, cfg.VaultJWTAudience, cfg.VaultCACertPath, source)
+	vaultClient, err := newVaultClient(cfg.VaultAddress, cfg.VaultCertRole, cfg.VaultCACertPath, source)
 	if err != nil {
 		return err
 	}
@@ -90,7 +100,7 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	httpServer := &http.Server{
 		Addr:      cfg.ListenAddr,
 		Handler:   mux,
-		TLSConfig: tlsconfig.MTLSServerConfig(source, source, tlsconfig.AuthorizeAny()),
+		TLSConfig: tlsconfig.MTLSServerConfig(source, source, peerAuthorizer),
 	}
 
 	log.Printf("secret-runtime listening on %s", cfg.ListenAddr)
@@ -442,6 +452,10 @@ func migrateDatabase(ctx context.Context, db *pgxpool.Pool) error {
 				transit_key_name TEXT NOT NULL,
 				transit_key_version INTEGER NOT NULL,
 				created_by TEXT NOT NULL,
+				previous_version_id BIGINT NULL REFERENCES secret_versions(id) ON DELETE SET NULL,
+				rotation_reason TEXT NOT NULL DEFAULT '',
+				rewrapped_by TEXT NOT NULL DEFAULT '',
+				rotated_at TIMESTAMPTZ NULL,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 				UNIQUE (secret_entry_id, version)
 			)
@@ -458,6 +472,10 @@ func migrateDatabase(ctx context.Context, db *pgxpool.Pool) error {
 				created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 			)
 		`,
+		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS previous_version_id BIGINT NULL`,
+		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS rotation_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS rewrapped_by TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS rotated_at TIMESTAMPTZ NULL`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(ctx, statement); err != nil {

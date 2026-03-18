@@ -34,6 +34,10 @@ spec:
               value: https://oauth-svid-as.secret-store.svc.cluster.local:8443/oauth2/token
             - name: SECRET_STORE_URL
               value: https://secret-store-api.secret-store.svc.cluster.local:8443
+            - name: OAUTH_SERVER_SPIFFE_ID
+              value: spiffe://cluster.local/ns/secret-store/sa/oauth-svid-as
+            - name: SECRET_STORE_SERVER_SPIFFE_ID
+              value: spiffe://cluster.local/ns/secret-store/sa/secret-store-api
             - name: SECRET_TENANT
               value: payments
             - name: SECRET_ENVIRONMENT

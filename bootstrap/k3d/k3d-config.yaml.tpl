@@ -18,6 +18,11 @@ ports:
   - port: ${K3D_HTTPS_PORT}:443
     nodeFilters:
       - loadbalancer
+volumes:
+  - volume: ${K3D_VAULT_SOFTHSM_DIR}:/var/lib/k3d-vault-softhsm
+    nodeFilters:
+      - server:*
+      - agent:*
 options:
   k3d:
     wait: true

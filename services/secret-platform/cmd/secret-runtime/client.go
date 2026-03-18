@@ -27,8 +27,15 @@ func runSeed(ctx context.Context, source *workloadapi.X509Source) error {
 		return fmt.Errorf("SECRET_VALUE is required for seed mode")
 	}
 
-	client := newSPIFFEHTTPClient(source)
-	token, err := requestAccessToken(ctx, client, cfg.TokenURL, cfg.SecretScope)
+	oauthClient, err := newSPIFFEHTTPClient(source, cfg.OAuthServerID)
+	if err != nil {
+		return fmt.Errorf("create oauth client: %w", err)
+	}
+	secretStoreClient, err := newSPIFFEHTTPClient(source, cfg.StoreServerID)
+	if err != nil {
+		return fmt.Errorf("create secret store client: %w", err)
+	}
+	token, err := requestAccessToken(ctx, oauthClient, cfg.TokenURL, cfg.SecretScope)
 	if err != nil {
 		return err
 	}
@@ -44,7 +51,7 @@ func runSeed(ctx context.Context, source *workloadapi.X509Source) error {
 		return err
 	}
 	request = request.WithContext(ctx)
-	response, err := client.Do(request)
+	response, err := secretStoreClient.Do(request)
 	if err != nil {
 		return err
 	}
@@ -68,17 +75,24 @@ func runSyncEnv(ctx context.Context, source *workloadapi.X509Source) error {
 		cfg.SecretScope = fmt.Sprintf("secret:read:%s/%s/%s/*", cfg.SecretTenant, cfg.SecretEnv, cfg.SecretApp)
 	}
 
-	client := newSPIFFEHTTPClient(source)
+	oauthClient, err := newSPIFFEHTTPClient(source, cfg.OAuthServerID)
+	if err != nil {
+		return fmt.Errorf("create oauth client: %w", err)
+	}
+	secretStoreClient, err := newSPIFFEHTTPClient(source, cfg.StoreServerID)
+	if err != nil {
+		return fmt.Errorf("create secret store client: %w", err)
+	}
 	for {
-		if err := syncSecretToFile(ctx, client, cfg); err != nil {
+		if err := syncSecretToFile(ctx, oauthClient, secretStoreClient, cfg); err != nil {
 			log.Printf("sync secret: %v", err)
 		}
 		time.Sleep(cfg.RefreshInterval)
 	}
 }
 
-func syncSecretToFile(ctx context.Context, client *http.Client, cfg clientConfig) error {
-	token, err := requestAccessToken(ctx, client, cfg.TokenURL, cfg.SecretScope)
+func syncSecretToFile(ctx context.Context, oauthClient, secretStoreClient *http.Client, cfg clientConfig) error {
+	token, err := requestAccessToken(ctx, oauthClient, cfg.TokenURL, cfg.SecretScope)
 	if err != nil {
 		return err
 	}
@@ -89,7 +103,7 @@ func syncSecretToFile(ctx context.Context, client *http.Client, cfg clientConfig
 	}
 	request = request.WithContext(ctx)
 
-	response, err := client.Do(request)
+	response, err := secretStoreClient.Do(request)
 	if err != nil {
 		return err
 	}

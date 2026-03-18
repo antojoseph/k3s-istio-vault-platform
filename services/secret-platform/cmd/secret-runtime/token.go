@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/spiffeutil"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
@@ -38,10 +39,14 @@ func (c *tokenClaims) scopes() []string {
 	return strings.Fields(c.Scope)
 }
 
-func newSPIFFEHTTPClient(source *workloadapi.X509Source) *http.Client {
+func newSPIFFEHTTPClient(source *workloadapi.X509Source, expectedServerID string) (*http.Client, error) {
+	authorizer, err := spiffeutil.AuthorizerForStrings([]string{expectedServerID})
+	if err != nil {
+		return nil, err
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = tlsconfig.MTLSClientConfig(source, source, tlsconfig.AuthorizeAny())
-	return &http.Client{Transport: transport}
+	transport.TLSClientConfig = tlsconfig.MTLSClientConfig(source, source, authorizer)
+	return &http.Client{Transport: transport}, nil
 }
 
 func requestAccessToken(ctx context.Context, client *http.Client, tokenURL, scope string) (string, error) {

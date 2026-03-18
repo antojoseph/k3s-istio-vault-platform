@@ -7,9 +7,9 @@ spec:
   selector:
     app: secret-store-postgres
   ports:
-    - name: postgres
-      port: 5432
-      targetPort: 5432
+    - name: postgres-mtls
+      port: {{ int .Values.postgres.proxyPort }}
+      targetPort: {{ int .Values.postgres.proxyPort }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -32,7 +32,8 @@ spec:
       labels:
         app: secret-store-postgres
     spec:
-      serviceAccountName: default
+      serviceAccountName: secret-store-postgres
+      automountServiceAccountToken: false
       securityContext:
         fsGroup: 70
         runAsNonRoot: true
@@ -63,6 +64,9 @@ spec:
                   key: database
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
+          args:
+            - -c
+            - listen_addresses=127.0.0.1
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -71,15 +75,21 @@ spec:
             runAsUser: 70
             runAsGroup: 70
           readinessProbe:
-            tcpSocket:
-              port: 5432
+            exec:
+              command:
+                - sh
+                - -ec
+                - pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
             failureThreshold: 3
             periodSeconds: 10
             successThreshold: 1
             timeoutSeconds: 1
           livenessProbe:
-            tcpSocket:
-              port: 5432
+            exec:
+              command:
+                - sh
+                - -ec
+                - pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
             failureThreshold: 3
             periodSeconds: 10
             successThreshold: 1
@@ -92,6 +102,48 @@ spec:
               mountPath: /var/lib/postgresql/data
             - name: postgres-init
               mountPath: /docker-entrypoint-initdb.d
+        - name: postgres-mtls-proxy
+          image: {{ printf "%s:%s" .Values.runtime.image.repository .Values.runtime.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - tcp-proxy
+          env:
+            - name: PROXY_MODE
+              value: server
+            - name: PROXY_LISTEN_ADDR
+              value: {{ printf ":%d" (int .Values.postgres.proxyPort) | quote }}
+            - name: PROXY_UPSTREAM_ADDR
+              value: 127.0.0.1:5432
+            - name: PROXY_ALLOWED_SPIFFE_IDS
+              value: {{ printf "spiffe://%s/ns/%s/sa/secret-store-api,spiffe://%s/ns/%s/sa/secret-store-rotator" .Values.trustDomain .Values.namespace .Values.trustDomain .Values.namespace | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/socket
+          ports:
+            - containerPort: {{ int .Values.postgres.proxyPort }}
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: {{ int .Values.postgres.proxyPort }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: {{ int .Values.postgres.proxyPort }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
       dnsPolicy: ClusterFirst
       restartPolicy: Always
       schedulerName: default-scheduler
@@ -101,6 +153,10 @@ spec:
           configMap:
             name: postgres-init
             defaultMode: 420
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:

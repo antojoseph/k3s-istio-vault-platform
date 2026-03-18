@@ -18,28 +18,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/authorization"
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/spiffeutil"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 )
 
 type oauthConfig struct {
-	ListenAddr         string
-	Issuer             string
-	Audience           string
-	TokenTTL           time.Duration
-	SigningKeyPath     string
-	PolicyPath         string
-	TrustDomain        string
-}
-
-type authorizationPolicy struct {
-	Subjects []subjectPolicy `json:"subjects"`
-}
-
-type subjectPolicy struct {
-	SPIFFEID string   `json:"spiffeID"`
-	Scopes   []string `json:"scopes"`
+	ListenAddr     string
+	Issuer         string
+	Audience       string
+	TokenTTL       time.Duration
+	SigningKeyPath string
+	PolicyPath     string
+	TrustDomain    string
 }
 
 type tokenClaims struct {
@@ -72,11 +65,11 @@ type jwk struct {
 }
 
 type oauthServer struct {
-	cfg         oauthConfig
-	privateKey  *rsa.PrivateKey
-	publicKey   *rsa.PublicKey
-	kid         string
-	scopeByID   map[string]map[string]struct{}
+	cfg        oauthConfig
+	privateKey *rsa.PrivateKey
+	publicKey  *rsa.PublicKey
+	kid        string
+	scopeByID  map[string]map[string]struct{}
 }
 
 func main() {
@@ -90,9 +83,14 @@ func main() {
 		log.Fatalf("load signing key: %v", err)
 	}
 
-	scopeByID, err := loadAuthorizationPolicy(cfg.PolicyPath)
+	policy, err := authorization.Load(cfg.PolicyPath)
 	if err != nil {
 		log.Fatalf("load authorization policy: %v", err)
+	}
+	scopeByID := authorization.ScopeByID(policy)
+	peerAuthorizer, err := spiffeutil.AuthorizerForStrings(authorization.SubjectIDs(policy))
+	if err != nil {
+		log.Fatalf("build peer authorizer: %v", err)
 	}
 
 	ctx := context.Background()
@@ -118,7 +116,7 @@ func main() {
 	httpServer := &http.Server{
 		Addr:      cfg.ListenAddr,
 		Handler:   mux,
-		TLSConfig: tlsconfig.MTLSServerConfig(source, source, tlsconfig.AuthorizeAny()),
+		TLSConfig: tlsconfig.MTLSServerConfig(source, source, peerAuthorizer),
 	}
 
 	log.Printf("oauth-svid-as listening on %s", cfg.ListenAddr)
@@ -165,27 +163,6 @@ func loadSigningKey(path string) (*rsa.PrivateKey, *rsa.PublicKey, error) {
 	return privateKey, &privateKey.PublicKey, nil
 }
 
-func loadAuthorizationPolicy(path string) (map[string]map[string]struct{}, error) {
-	policyBytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read policy: %w", err)
-	}
-	var policy authorizationPolicy
-	if err := json.Unmarshal(policyBytes, &policy); err != nil {
-		return nil, fmt.Errorf("unmarshal policy: %w", err)
-	}
-
-	scopeByID := make(map[string]map[string]struct{}, len(policy.Subjects))
-	for _, subject := range policy.Subjects {
-		scopeSet := make(map[string]struct{}, len(subject.Scopes))
-		for _, scope := range subject.Scopes {
-			scopeSet[scope] = struct{}{}
-		}
-		scopeByID[subject.SPIFFEID] = scopeSet
-	}
-	return scopeByID, nil
-}
-
 func (s *oauthServer) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok\n"))
@@ -209,27 +186,32 @@ func (s *oauthServer) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 
 func (s *oauthServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		s.logAudit("", nil, "deny", "method_not_allowed")
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
 	}
 
 	if err := r.ParseForm(); err != nil {
+		s.logAudit("", nil, "deny", "invalid_form")
 		writeError(w, http.StatusBadRequest, "invalid_form")
 		return
 	}
 	if grantType := r.Form.Get("grant_type"); grantType != "client_credentials" {
+		s.logAudit("", nil, "deny", "unsupported_grant_type")
 		writeError(w, http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
 
 	cert, spiffeID, err := clientSPIFFEID(r, s.cfg.TrustDomain)
 	if err != nil {
+		s.logAudit("", nil, "deny", "invalid_client_certificate")
 		writeError(w, http.StatusUnauthorized, "invalid_client_certificate")
 		return
 	}
 
 	allowedScopes, ok := s.scopeByID[spiffeID]
 	if !ok {
+		s.logAudit(spiffeID, nil, "deny", "client_not_authorized")
 		writeError(w, http.StatusForbidden, "client_not_authorized")
 		return
 	}
@@ -240,6 +222,7 @@ func (s *oauthServer) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, scope := range requestedScopes {
 		if _, ok := allowedScopes[scope]; !ok {
+			s.logAudit(spiffeID, requestedScopes, "deny", "scope_not_allowed")
 			writeError(w, http.StatusForbidden, "scope_not_allowed")
 			return
 		}
@@ -247,10 +230,13 @@ func (s *oauthServer) handleToken(w http.ResponseWriter, r *http.Request) {
 
 	tokenString, err := s.issueToken(cert, spiffeID, requestedScopes)
 	if err != nil {
+		s.logAudit(spiffeID, requestedScopes, "deny", "token_issue_failed")
 		log.Printf("issue token: %v", err)
 		writeError(w, http.StatusInternalServerError, "token_issue_failed")
 		return
 	}
+
+	s.logAudit(spiffeID, requestedScopes, "allow", "")
 
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: tokenString,
@@ -320,6 +306,23 @@ func randomTokenID() (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func (s *oauthServer) logAudit(spiffeID string, scopes []string, decision, reason string) {
+	payload := map[string]any{
+		"component": "oauth-svid-as",
+		"event":     "token_issue",
+		"decision":  decision,
+		"spiffe_id": spiffeID,
+		"scopes":    scopes,
+		"reason":    reason,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("oauth audit marshal failed: %v", err)
+		return
+	}
+	log.Print(string(encoded))
 }
 
 func sortedKeys(items map[string]struct{}) []string {

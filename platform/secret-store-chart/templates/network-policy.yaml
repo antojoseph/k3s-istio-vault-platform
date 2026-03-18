@@ -58,8 +58,12 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              app: secret-store-api
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - secret-store-api
+                  - secret-store-rotator
       ports:
         - protocol: TCP
-          port: 5432
+          port: {{ int .Values.postgres.proxyPort }}

@@ -13,3 +13,7 @@ path "transit/decrypt/__TRANSIT_KEY_NAME__" {
 path "transit/keys/__TRANSIT_KEY_NAME__" {
   capabilities = ["read"]
 }
+
+path "transit/keys/__TRANSIT_KEY_NAME__/rotate" {
+  capabilities = ["update"]
+}

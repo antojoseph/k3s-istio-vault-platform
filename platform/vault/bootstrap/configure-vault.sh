@@ -10,11 +10,10 @@ VAULT_CA_NAMESPACE_SELECTOR=${VAULT_CA_NAMESPACE_SELECTOR:-platform.codex.io/sec
 SPIRE_NAMESPACE=${SPIRE_NAMESPACE:-spire-server}
 TRUST_DOMAIN=${TRUST_DOMAIN:-cluster.local}
 VAULT_CERT_ROLE=${VAULT_CERT_ROLE:-secret-store-api}
-VAULT_JWT_ROLE=${VAULT_JWT_ROLE:-secret-store-api}
-VAULT_JWT_AUDIENCE=${VAULT_JWT_AUDIENCE:-vault}
-SPIRE_OIDC_DISCOVERY_URL=${SPIRE_OIDC_DISCOVERY_URL:-https://spire-spiffe-oidc-discovery-provider.spire-server.svc.cluster.local}
+VAULT_ROTATOR_CERT_ROLE=${VAULT_ROTATOR_CERT_ROLE:-secret-store-rotator}
 TRANSIT_KEY_NAME=${TRANSIT_KEY_NAME:-payments-prod-api}
 SECRET_STORE_SPIFFE_ID=${SECRET_STORE_SPIFFE_ID:-spiffe://$TRUST_DOMAIN/ns/secret-store/sa/secret-store-api}
+SECRET_ROTATOR_SPIFFE_ID=${SECRET_ROTATOR_SPIFFE_ID:-spiffe://$TRUST_DOMAIN/ns/secret-store/sa/secret-store-rotator}
 
 command -v kubectl >/dev/null 2>&1 || {
   echo "kubectl is required" >&2
@@ -68,32 +67,24 @@ kubectl -n vault exec vault-0 -- sh -lc "
 
   vault secrets enable transit || true
   vault auth enable cert || true
-  vault auth enable jwt || true
 
   vault policy write secret-store-transit /tmp/secret-store-transit.hcl
 
   vault read transit/keys/${TRANSIT_KEY_NAME} >/dev/null 2>&1 || \
     vault write -f transit/keys/${TRANSIT_KEY_NAME} type='aes256-gcm96'
 
-  vault write auth/jwt/config \
-    oidc_discovery_url='${SPIRE_OIDC_DISCOVERY_URL}' \
-    oidc_discovery_ca_pem=@/tmp/spire-bundle.pem \
-    default_role='${VAULT_JWT_ROLE}'
-
-  vault write auth/jwt/role/${VAULT_JWT_ROLE} \
-    role_type='jwt' \
-    user_claim='sub' \
-    bound_subject='${SECRET_STORE_SPIFFE_ID}' \
-    bound_audiences='${VAULT_JWT_AUDIENCE}' \
+  vault write auth/cert/certs/${VAULT_CERT_ROLE} \
+    certificate=@/tmp/spire-bundle.pem \
+    allowed_uri_sans='${SECRET_STORE_SPIFFE_ID}' \
     token_policies='secret-store-transit' \
     token_ttl='15m' \
     token_max_ttl='1h' \
     token_no_default_policy='true' \
     token_type='service'
 
-  vault write auth/cert/certs/${VAULT_CERT_ROLE} \
+  vault write auth/cert/certs/${VAULT_ROTATOR_CERT_ROLE} \
     certificate=@/tmp/spire-bundle.pem \
-    allowed_uri_sans='${SECRET_STORE_SPIFFE_ID}' \
+    allowed_uri_sans='${SECRET_ROTATOR_SPIFFE_ID}' \
     token_policies='secret-store-transit' \
     token_ttl='15m' \
     token_max_ttl='1h' \
