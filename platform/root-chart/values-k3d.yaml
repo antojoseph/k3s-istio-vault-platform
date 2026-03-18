@@ -80,6 +80,7 @@ vault:
           fi
           chown -R 100:1000 /opt/softhsm
       securityContext:
+        runAsNonRoot: false
         runAsUser: 0
         runAsGroup: 0
       volumeMounts:
