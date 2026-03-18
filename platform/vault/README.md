@@ -36,7 +36,7 @@ kubectl -n vault exec vault-0 -- sh -lc '
 
 - Exports the SPIRE trust bundle from the `spire-server` pod.
 - Enables `transit`.
-- Enables `cert` auth and binds the `secret-store-api` SPIFFE identity to the `secret-store-transit` policy.
+- Enables `cert` auth and binds the `secret-store-api` and `secret-store-rotator` SPIFFE identities to the `secret-store-transit` policy.
 - Creates the sample `payments-prod-api` transit key if it does not already exist.
 - Enables two audit devices:
   - `stdout` for cluster log shipping
@@ -54,5 +54,5 @@ Use `transit` for application-layer envelope encryption when ciphertext lives ou
 ## Production Follow-Up
 
 - Replace the bootstrap self-signed CA in [platform/manifests-chart/templates/internal-pki.yaml](/Users/fork/live/platform/manifests-chart/templates/internal-pki.yaml) with your organization PKI before go-live.
-- Add a KMS- or HSM-backed `seal` stanza through the `vault.sealConfig` value if you need KEKs rooted outside the cluster.
+- Add a KMS- or HSM-backed `seal` stanza through the `vault.sealConfig` value if you need KEKs rooted outside the cluster. The local `k3d` profile leaves this unset because `pkcs11` sealing requires the Vault Enterprise HSM binary.
 - Create snapshots of the Raft storage on a schedule and test restores into an isolated cluster.

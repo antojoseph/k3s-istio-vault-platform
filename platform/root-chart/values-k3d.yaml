@@ -40,60 +40,6 @@ ingress:
 vault:
   replicas: 3
   storageSize: 10Gi
-  image:
-    repository: codex/vault-softhsm
-    tag: dev
-  sealConfig: |
-    seal "pkcs11" {
-      lib            = "/usr/lib/softhsm/libsofthsm2.so"
-      slot           = "0"
-      pin            = "12345678"
-      key_label      = "vault-unseal"
-      hmac_key_label = "vault-hmac"
-      generate_key   = "true"
-    }
-  extraEnvironmentVars:
-    SOFTHSM2_CONF: /opt/softhsm/softhsm2.conf
-  extraInitContainers:
-    - name: softhsm-init
-      image: codex/vault-softhsm:dev
-      imagePullPolicy: IfNotPresent
-      command:
-        - /bin/sh
-        - -ec
-        - |
-          mkdir -p /opt/softhsm/tokens
-          cat > /opt/softhsm/softhsm2.conf <<'EOF'
-          directories.tokendir = /opt/softhsm/tokens
-          objectstore.backend = file
-          log.level = INFO
-          slots.removable = false
-          EOF
-          if [ ! -f /opt/softhsm/.initialized ]; then
-            if mkdir /opt/softhsm/.init-lock 2>/dev/null; then
-              SOFTHSM2_CONF=/opt/softhsm/softhsm2.conf softhsm2-util --init-token --slot 0 --label vault-local --so-pin 12345678 --pin 12345678 || true
-              touch /opt/softhsm/.initialized
-              rmdir /opt/softhsm/.init-lock || true
-            else
-              while [ ! -f /opt/softhsm/.initialized ]; do sleep 1; done
-            fi
-          fi
-          chown -R 100:1000 /opt/softhsm
-      securityContext:
-        runAsNonRoot: false
-        runAsUser: 0
-        runAsGroup: 0
-      volumeMounts:
-        - name: vault-softhsm
-          mountPath: /opt/softhsm
-  extraVolumes:
-    - name: vault-softhsm
-      hostPath:
-        path: /var/lib/k3d-vault-softhsm
-        type: DirectoryOrCreate
-  extraVolumeMounts:
-    - name: vault-softhsm
-      mountPath: /opt/softhsm
 
 monitoring:
   alertmanagerReplicas: 1

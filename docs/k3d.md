@@ -32,4 +32,4 @@ curl -H 'Host: payments.internal.example.com' http://127.0.0.1:8080/
 
 - This profile is for local or CI use, not for control-plane HA.
 - Data stored in the cluster is only as durable as the Docker host and local `k3d` node volumes.
-- SoftHSM and external KMS/HSM integrations are not part of the default Docker profile.
+- Vault OSS in the Docker profile stays on the software seal. `pkcs11` sealing requires the Vault Enterprise HSM binary, so local SoftHSM is not enabled by default.

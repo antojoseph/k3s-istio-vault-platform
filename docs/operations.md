@@ -22,7 +22,7 @@
 The Vault bootstrap script now configures:
 
 - `transit`
-- `cert` auth for the `secret-store-api` SPIFFE identity
+- `cert` auth for the `secret-store-api` and `secret-store-rotator` SPIFFE identities
 - the `payments-prod-api` transit key used by the sample secret path
 - dual Vault audit devices
 - a `vault-ca` `ConfigMap` in `secret-store` and any namespace labeled `platform.codex.io/secret-consumers=true`
@@ -32,6 +32,7 @@ The Vault bootstrap script now configures:
 - `bootstrap/k3d-up.sh` builds the local OAuth and Secret Store images before creating the cluster.
 - After the cluster is created, the script imports those images into `k3d` and then bootstraps Cilium and Argo CD.
 - Re-run `bootstrap/build-local-images.sh` if you change the Go services and want to refresh the local images.
+- The Docker profile does not enable a PKCS#11 seal because Vault OSS cannot use the Enterprise HSM binary path required for `pkcs11`.
 
 ## Restore Guidance
 
