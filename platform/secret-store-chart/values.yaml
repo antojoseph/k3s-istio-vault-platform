@@ -21,6 +21,7 @@ oauth:
     repository: codex/oauth-svid-as
     tag: dev
   tokenTTL: 5m
+  jwksRefreshInterval: 1m
   issuer: https://oauth-svid-as.secret-store.svc.cluster.local:8443
   audience: secret-store-api
 

@@ -13,7 +13,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/spiffeutil"
@@ -22,6 +24,38 @@ import (
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 )
 
+type authError struct {
+	Code  string
+	Cause error
+	KeyID string
+}
+
+func (e *authError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code
+}
+
+func (e *authError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+type oauthVerifier struct {
+	client           *http.Client
+	jwksURL          string
+	expectedIssuer   string
+	expectedAudience string
+	refreshInterval  time.Duration
+
+	mu          sync.RWMutex
+	keys        map[string]*rsa.PublicKey
+	lastRefresh time.Time
+}
+
 type tokenClaims struct {
 	jwt.RegisteredClaims
 	Scope string   `json:"scope,omitempty"`
@@ -29,6 +63,11 @@ type tokenClaims struct {
 	CNF   struct {
 		X5TS256 string `json:"x5t#S256"`
 	} `json:"cnf"`
+}
+
+type tokenPreview struct {
+	Claims *tokenClaims
+	KeyID  string
 }
 
 func (c *tokenClaims) scopes() []string {
@@ -49,6 +88,24 @@ func newSPIFFEHTTPClient(source *workloadapi.X509Source, expectedServerID string
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsconfig.MTLSClientConfig(source, source, authorizer)
 	return &http.Client{Transport: transport}, nil
+}
+
+func newOAuthVerifier(ctx context.Context, client *http.Client, jwksURL, expectedIssuer, expectedAudience string, refreshInterval time.Duration) (*oauthVerifier, error) {
+	if refreshInterval <= 0 {
+		refreshInterval = time.Minute
+	}
+	verifier := &oauthVerifier{
+		client:           client,
+		jwksURL:          jwksURL,
+		expectedIssuer:   expectedIssuer,
+		expectedAudience: expectedAudience,
+		refreshInterval:  refreshInterval,
+		keys:             map[string]*rsa.PublicKey{},
+	}
+	if err := verifier.refresh(ctx, "startup", ""); err != nil {
+		return nil, err
+	}
+	return verifier, nil
 }
 
 func requestAccessToken(ctx context.Context, client *http.Client, tokenURL, scope string) (string, error) {
@@ -88,7 +145,7 @@ func requestAccessToken(ctx context.Context, client *http.Client, tokenURL, scop
 	return payload.AccessToken, nil
 }
 
-func fetchOAuthPublicKey(ctx context.Context, client *http.Client, jwksURL string) (*rsa.PublicKey, error) {
+func fetchOAuthPublicKeys(ctx context.Context, client *http.Client, jwksURL string) (map[string]*rsa.PublicKey, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build jwks request: %w", err)
@@ -106,6 +163,7 @@ func fetchOAuthPublicKey(ctx context.Context, client *http.Client, jwksURL strin
 	var payload struct {
 		Keys []struct {
 			Kty string `json:"kty"`
+			Kid string `json:"kid"`
 			Use string `json:"use"`
 			Alg string `json:"alg"`
 			N   string `json:"n"`
@@ -115,6 +173,8 @@ func fetchOAuthPublicKey(ctx context.Context, client *http.Client, jwksURL strin
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("decode jwks: %w", err)
 	}
+
+	keys := make(map[string]*rsa.PublicKey)
 	for _, key := range payload.Keys {
 		if key.Kty != "RSA" {
 			continue
@@ -139,15 +199,39 @@ func fetchOAuthPublicKey(ctx context.Context, client *http.Client, jwksURL strin
 		if !e.IsInt64() || e.Int64() <= 0 {
 			return nil, errors.New("jwks exponent is invalid")
 		}
-		return &rsa.PublicKey{
+
+		publicKey := &rsa.PublicKey{
 			N: n,
 			E: int(e.Int64()),
-		}, nil
+		}
+		kid := strings.TrimSpace(key.Kid)
+		if kid == "" {
+			kid = publicKeyID(publicKey)
+		}
+		keys[kid] = publicKey
 	}
-	return nil, errors.New("jwks response missing RSA signing key")
+
+	if len(keys) == 0 {
+		return nil, errors.New("jwks response missing RSA signing key")
+	}
+	return keys, nil
 }
 
-func parseAndValidateToken(tokenString string, publicKey any, expectedIssuer, expectedAudience string) (*tokenClaims, error) {
+func inspectToken(tokenString string) (tokenPreview, error) {
+	claims := &tokenClaims{}
+	parser := jwt.NewParser()
+	token, _, err := parser.ParseUnverified(tokenString, claims)
+	if err != nil {
+		return tokenPreview{}, err
+	}
+	kid, _ := token.Header["kid"].(string)
+	return tokenPreview{
+		Claims: claims,
+		KeyID:  strings.TrimSpace(kid),
+	}, nil
+}
+
+func parseAndValidateToken(tokenString string, publicKey *rsa.PublicKey, expectedIssuer, expectedAudience string) (*tokenClaims, error) {
 	claims := &tokenClaims{}
 	token, err := jwt.ParseWithClaims(
 		tokenString,
@@ -163,12 +247,185 @@ func parseAndValidateToken(tokenString string, publicKey any, expectedIssuer, ex
 		jwt.WithLeeway(10*time.Second),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("parse token: %w", err)
+		return nil, err
 	}
 	if !token.Valid {
 		return nil, errors.New("token is not valid")
 	}
 	return claims, nil
+}
+
+func (v *oauthVerifier) ValidateToken(ctx context.Context, tokenString string) (*tokenClaims, tokenPreview, *authError) {
+	preview, err := inspectToken(tokenString)
+	if err != nil {
+		return nil, tokenPreview{}, &authError{
+			Code:  "token_malformed",
+			Cause: err,
+		}
+	}
+
+	if err := v.refreshIfStale(ctx); err != nil {
+		logStructured(map[string]any{
+			"component": "secret-store-api",
+			"event":     "jwks_refresh",
+			"trigger":   "interval",
+			"outcome":   "failure",
+			"error":     err.Error(),
+			"kid":       preview.KeyID,
+		})
+	}
+
+	claims, authErr := v.validateWithCurrentKeys(tokenString, preview.KeyID)
+	if authErr == nil {
+		return claims, preview, nil
+	}
+	if !shouldRetryAfterRefresh(authErr) {
+		return nil, preview, authErr
+	}
+
+	logStructured(map[string]any{
+		"component": "secret-store-api",
+		"event":     "jwks_validation_retry",
+		"reason":    authErr.Code,
+		"kid":       preview.KeyID,
+	})
+	if err := v.refresh(ctx, "retry", preview.KeyID); err != nil {
+		return nil, preview, &authError{
+			Code:  "token_jwks_refresh_failed",
+			Cause: err,
+			KeyID: preview.KeyID,
+		}
+	}
+
+	claims, authErr = v.validateWithCurrentKeys(tokenString, preview.KeyID)
+	if authErr != nil {
+		return nil, preview, authErr
+	}
+	return claims, preview, nil
+}
+
+func (v *oauthVerifier) validateWithCurrentKeys(tokenString, keyID string) (*tokenClaims, *authError) {
+	publicKey, code := v.currentKey(keyID)
+	if publicKey == nil {
+		return nil, &authError{
+			Code:  code,
+			KeyID: keyID,
+		}
+	}
+
+	claims, err := parseAndValidateToken(tokenString, publicKey, v.expectedIssuer, v.expectedAudience)
+	if err != nil {
+		return nil, classifyTokenError(err, keyID)
+	}
+	return claims, nil
+}
+
+func (v *oauthVerifier) currentKey(keyID string) (*rsa.PublicKey, string) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+
+	if keyID != "" {
+		key, ok := v.keys[keyID]
+		if !ok {
+			return nil, "token_unknown_kid"
+		}
+		return key, ""
+	}
+
+	if len(v.keys) == 1 {
+		for _, key := range v.keys {
+			return key, ""
+		}
+	}
+	return nil, "token_missing_kid"
+}
+
+func (v *oauthVerifier) refreshIfStale(ctx context.Context) error {
+	v.mu.RLock()
+	lastRefresh := v.lastRefresh
+	v.mu.RUnlock()
+
+	if !lastRefresh.IsZero() && time.Since(lastRefresh) < v.refreshInterval {
+		return nil
+	}
+	return v.refresh(ctx, "interval", "")
+}
+
+func (v *oauthVerifier) refresh(ctx context.Context, trigger, keyID string) error {
+	keys, err := fetchOAuthPublicKeys(ctx, v.client, v.jwksURL)
+	if err != nil {
+		logStructured(map[string]any{
+			"component": "secret-store-api",
+			"event":     "jwks_refresh",
+			"trigger":   trigger,
+			"outcome":   "failure",
+			"error":     err.Error(),
+			"kid":       keyID,
+		})
+		return err
+	}
+
+	kids := make([]string, 0, len(keys))
+	for kid := range keys {
+		kids = append(kids, kid)
+	}
+	sort.Strings(kids)
+
+	v.mu.Lock()
+	v.keys = keys
+	v.lastRefresh = time.Now().UTC()
+	v.mu.Unlock()
+
+	logStructured(map[string]any{
+		"component": "secret-store-api",
+		"event":     "jwks_refresh",
+		"trigger":   trigger,
+		"outcome":   "success",
+		"key_count": len(keys),
+		"kids":      kids,
+		"kid":       keyID,
+	})
+	return nil
+}
+
+func shouldRetryAfterRefresh(err *authError) bool {
+	if err == nil {
+		return false
+	}
+	switch err.Code {
+	case "token_unknown_kid", "token_signature_invalid":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyTokenError(err error, keyID string) *authError {
+	switch {
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
+		return &authError{Code: "token_signature_invalid", Cause: err, KeyID: keyID}
+	case errors.Is(err, jwt.ErrTokenInvalidIssuer):
+		return &authError{Code: "token_issuer_invalid", Cause: err, KeyID: keyID}
+	case errors.Is(err, jwt.ErrTokenInvalidAudience):
+		return &authError{Code: "token_audience_invalid", Cause: err, KeyID: keyID}
+	case errors.Is(err, jwt.ErrTokenExpired):
+		return &authError{Code: "token_expired", Cause: err, KeyID: keyID}
+	case errors.Is(err, jwt.ErrTokenNotValidYet):
+		return &authError{Code: "token_not_valid_yet", Cause: err, KeyID: keyID}
+	case errors.Is(err, jwt.ErrTokenMalformed):
+		return &authError{Code: "token_malformed", Cause: err, KeyID: keyID}
+	default:
+		return &authError{Code: "token_parse_failed", Cause: err, KeyID: keyID}
+	}
+}
+
+func publicKeyID(publicKey *rsa.PublicKey) string {
+	der, err := x509.MarshalPKIXPublicKey(publicKey)
+	if err != nil {
+		return "oauth-jwks"
+	}
+	sum := sha256.Sum256(der)
+	return base64.RawURLEncoding.EncodeToString(sum[:8])
 }
 
 func certThumbprint(cert *x509.Certificate) string {

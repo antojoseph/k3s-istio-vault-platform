@@ -5,7 +5,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,10 +23,10 @@ import (
 )
 
 type secretServer struct {
-	cfg       runtimeServerConfig
-	db        *pgxpool.Pool
-	publicKey *rsa.PublicKey
-	vault     *vaultClient
+	cfg      runtimeServerConfig
+	db       *pgxpool.Pool
+	verifier *oauthVerifier
+	vault    *vaultClient
 }
 
 type secretWriteRequest struct {
@@ -57,7 +56,10 @@ type encryptedSecret struct {
 }
 
 func runServer(ctx context.Context, source *workloadapi.X509Source) error {
-	cfg := loadRuntimeServerConfig()
+	cfg, err := loadRuntimeServerConfig()
+	if err != nil {
+		return err
+	}
 	policy, err := authorization.Load(cfg.PolicyPath)
 	if err != nil {
 		return err
@@ -80,7 +82,7 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	if err != nil {
 		return err
 	}
-	publicKey, err := fetchOAuthPublicKey(ctx, oauthClient, cfg.OAuthJWKSURL)
+	verifier, err := newOAuthVerifier(ctx, oauthClient, cfg.OAuthJWKSURL, cfg.OAuthIssuer, cfg.OAuthAudience, cfg.OAuthJWKSRefreshInterval)
 	if err != nil {
 		return err
 	}
@@ -92,10 +94,10 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	defer vaultClient.Close()
 
 	server := &secretServer{
-		cfg:       cfg,
-		db:        db,
-		publicKey: publicKey,
-		vault:     vaultClient,
+		cfg:      cfg,
+		db:       db,
+		verifier: verifier,
+		vault:    vaultClient,
 	}
 
 	mux := http.NewServeMux()
@@ -132,7 +134,8 @@ func (s *secretServer) handleSecrets(w http.ResponseWriter, r *http.Request) {
 		action := "read"
 		authCtx, authErr := s.authenticateRequest(r, action, tenant, environment, app, name)
 		if authErr != nil {
-			s.logDenied(r.Context(), 0, authCtx, action, authErr.Error())
+			s.logAuthenticationFailure(action, authCtx, authErr)
+			s.logDenied(r.Context(), 0, authCtx, action, authErr.Code)
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -152,7 +155,8 @@ func (s *secretServer) handleSecrets(w http.ResponseWriter, r *http.Request) {
 		action := "write"
 		authCtx, authErr := s.authenticateRequest(r, action, tenant, environment, app, name)
 		if authErr != nil {
-			s.logDenied(r.Context(), 0, authCtx, action, authErr.Error())
+			s.logAuthenticationFailure(action, authCtx, authErr)
+			s.logDenied(r.Context(), 0, authCtx, action, authErr.Code)
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -173,7 +177,8 @@ func (s *secretServer) handleSecrets(w http.ResponseWriter, r *http.Request) {
 		action := "rotate"
 		authCtx, authErr := s.authenticateRequest(r, action, tenant, environment, app, name)
 		if authErr != nil {
-			s.logDenied(r.Context(), 0, authCtx, action, authErr.Error())
+			s.logAuthenticationFailure(action, authCtx, authErr)
+			s.logDenied(r.Context(), 0, authCtx, action, authErr.Code)
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -189,39 +194,46 @@ func (s *secretServer) handleSecrets(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *secretServer) authenticateRequest(r *http.Request, action, tenant, environment, app, name string) (*authContext, error) {
+func (s *secretServer) authenticateRequest(r *http.Request, action, tenant, environment, app, name string) (*authContext, *authError) {
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
-		return nil, errors.New("missing peer certificate")
+		return nil, &authError{Code: "missing_peer_certificate"}
 	}
 	peerCert := r.TLS.PeerCertificates[0]
 	spiffeID, err := peerSPIFFEID(peerCert, s.cfg.TrustDomain)
 	if err != nil {
-		return nil, err
+		return nil, &authError{Code: "invalid_peer_spiffe_id", Cause: err}
 	}
 
+	authCtx := &authContext{CallerSPIFFEID: spiffeID}
 	tokenString := bearerToken(r.Header.Get("Authorization"))
 	if tokenString == "" {
-		return &authContext{CallerSPIFFEID: spiffeID}, errors.New("missing bearer token")
+		return authCtx, &authError{Code: "missing_bearer_token"}
 	}
-	claims, err := parseAndValidateToken(tokenString, s.publicKey, s.cfg.OAuthIssuer, s.cfg.OAuthAudience)
-	if err != nil {
-		return &authContext{CallerSPIFFEID: spiffeID}, err
+	claims, preview, authErr := s.verifier.ValidateToken(r.Context(), tokenString)
+	if preview.Claims != nil {
+		authCtx.TokenID = preview.Claims.ID
+		authCtx.Scopes = preview.Claims.scopes()
 	}
-	if claims.Subject != spiffeID {
-		return &authContext{CallerSPIFFEID: spiffeID, TokenID: claims.ID, Scopes: claims.scopes()}, errors.New("subject does not match peer spiffe id")
-	}
-	if claims.CNF.X5TS256 != certThumbprint(peerCert) {
-		return &authContext{CallerSPIFFEID: spiffeID, TokenID: claims.ID, Scopes: claims.scopes()}, errors.New("certificate binding mismatch")
-	}
-	if !scopeAllows(claims.scopes(), action, tenant, environment, app, name) {
-		return &authContext{CallerSPIFFEID: spiffeID, TokenID: claims.ID, Scopes: claims.scopes()}, errors.New("scope mismatch")
+	if authErr != nil {
+		if authErr.KeyID == "" {
+			authErr.KeyID = preview.KeyID
+		}
+		return authCtx, authErr
 	}
 
-	return &authContext{
-		CallerSPIFFEID: spiffeID,
-		TokenID:        claims.ID,
-		Scopes:         claims.scopes(),
-	}, nil
+	authCtx.TokenID = claims.ID
+	authCtx.Scopes = claims.scopes()
+	if claims.Subject != spiffeID {
+		return authCtx, &authError{Code: "token_subject_mismatch", KeyID: preview.KeyID}
+	}
+	if claims.CNF.X5TS256 != certThumbprint(peerCert) {
+		return authCtx, &authError{Code: "token_certificate_binding_mismatch", KeyID: preview.KeyID}
+	}
+	if !scopeAllows(claims.scopes(), action, tenant, environment, app, name) {
+		return authCtx, &authError{Code: "token_scope_mismatch", KeyID: preview.KeyID}
+	}
+
+	return authCtx, nil
 }
 
 func (s *secretServer) writeSecret(ctx context.Context, tenant, environment, app, name string, request secretWriteRequest, createdBy string) (int, int64, error) {
@@ -425,6 +437,33 @@ func (s *secretServer) logAccess(ctx context.Context, versionID int64, authCtx *
 
 func (s *secretServer) logDenied(ctx context.Context, versionID int64, authCtx *authContext, action, reason string) {
 	s.logAccess(ctx, versionID, authCtx, action, "deny", reason)
+}
+
+func (s *secretServer) logAuthenticationFailure(action string, authCtx *authContext, authErr *authError) {
+	if authErr == nil {
+		return
+	}
+
+	fields := map[string]any{
+		"component":    "secret-store-api",
+		"event":        "authz",
+		"decision":     "deny",
+		"action":       action,
+		"reason":       authErr.Code,
+		"issuer":       s.cfg.OAuthIssuer,
+		"expected_aud": s.cfg.OAuthAudience,
+	}
+	if authCtx != nil {
+		fields["caller_spiffe_id"] = authCtx.CallerSPIFFEID
+		fields["token_jti"] = authCtx.TokenID
+	}
+	if authErr.KeyID != "" {
+		fields["kid"] = authErr.KeyID
+	}
+	if authErr.Cause != nil {
+		fields["error"] = authErr.Cause.Error()
+	}
+	logStructured(fields)
 }
 
 func migrateDatabase(ctx context.Context, db *pgxpool.Pool) error {

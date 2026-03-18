@@ -11,6 +11,11 @@ spec:
       port: 8443
       targetPort: 8443
 ---
+{{- $existingOAuthSecret := lookup "v1" "Secret" .Values.namespace "oauth-signing-key" -}}
+{{- $oauthSigningKeyChecksum := "" -}}
+{{- if and $existingOAuthSecret (hasKey $existingOAuthSecret.data "private.pem") -}}
+{{- $oauthSigningKeyChecksum = (index $existingOAuthSecret.data "private.pem" | b64dec | sha256sum) -}}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,6 +28,9 @@ spec:
       app: oauth-svid-as
   template:
     metadata:
+      annotations:
+        checksum/oauth-policy: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
+        checksum/oauth-signing-key: {{ $oauthSigningKeyChecksum | quote }}
       labels:
         app: oauth-svid-as
     spec:

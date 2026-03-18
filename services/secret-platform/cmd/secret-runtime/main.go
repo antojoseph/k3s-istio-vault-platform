@@ -16,7 +16,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatalf("usage: %s <server|seed|sync-env|rotate-once|tcp-proxy>", os.Args[0])
+		log.Fatalf("usage: %s <server|seed|sync-env|read-once|rotate-once|tcp-proxy>", os.Args[0])
 	}
 
 	ctx := context.Background()
@@ -39,6 +39,10 @@ func main() {
 		if err := runSyncEnv(ctx, source); err != nil {
 			log.Fatalf("run sync-env: %v", err)
 		}
+	case "read-once":
+		if err := runReadOnce(ctx, source); err != nil {
+			log.Fatalf("run read-once: %v", err)
+		}
 	case "rotate-once":
 		if err := runRotateOnce(ctx, source); err != nil {
 			log.Fatalf("run rotate-once: %v", err)
@@ -53,19 +57,20 @@ func main() {
 }
 
 type runtimeServerConfig struct {
-	ListenAddr         string
-	PostgresDSN        string
-	TrustDomain        string
-	OAuthIssuer        string
-	OAuthAudience      string
-	OAuthJWKSURL       string
-	OAuthServerID      string
-	PolicyPath         string
-	VaultAddress       string
-	VaultCACertPath    string
-	VaultServerName    string
-	VaultCertRole      string
-	TransitKeyPrefix   string
+	ListenAddr               string
+	PostgresDSN              string
+	TrustDomain              string
+	OAuthIssuer              string
+	OAuthAudience            string
+	OAuthJWKSURL             string
+	OAuthJWKSRefreshInterval time.Duration
+	OAuthServerID            string
+	PolicyPath               string
+	VaultAddress             string
+	VaultCACertPath          string
+	VaultServerName          string
+	VaultCertRole            string
+	TransitKeyPrefix         string
 }
 
 type clientConfig struct {
@@ -94,24 +99,29 @@ type tcpProxyConfig struct {
 	AllowedSPIFFEIDs []string
 }
 
-func loadRuntimeServerConfig() runtimeServerConfig {
+func loadRuntimeServerConfig() (runtimeServerConfig, error) {
 	trustDomain := getEnv("TRUST_DOMAIN", "cluster.local")
 	oauthIssuer := mustEnv("OAUTH_ISSUER")
-	return runtimeServerConfig{
-		ListenAddr:         getEnv("LISTEN_ADDR", ":8443"),
-		PostgresDSN:        mustEnv("POSTGRES_DSN"),
-		TrustDomain:        trustDomain,
-		OAuthIssuer:        oauthIssuer,
-		OAuthAudience:      getEnv("OAUTH_AUDIENCE", "secret-store-api"),
-		OAuthJWKSURL:       getEnv("OAUTH_JWKS_URL", strings.TrimRight(oauthIssuer, "/")+"/.well-known/jwks.json"),
-		OAuthServerID:      getEnv("OAUTH_SERVER_SPIFFE_ID", fmt.Sprintf("spiffe://%s/ns/secret-store/sa/oauth-svid-as", trustDomain)),
-		PolicyPath:         getEnv("POLICY_PATH", "/etc/oauth/policy/policy.json"),
-		VaultAddress:       mustEnv("VAULT_ADDR"),
-		VaultCACertPath:    getEnv("VAULT_CACERT", "/etc/vault/tls/ca.crt"),
-		VaultServerName:    getEnv("VAULT_SERVER_NAME", "vault.vault.svc.cluster.local"),
-		VaultCertRole:      getEnv("VAULT_CERT_ROLE", "secret-store-api"),
-		TransitKeyPrefix:   strings.TrimSpace(os.Getenv("TRANSIT_KEY_PREFIX")),
+	jwksRefreshInterval, err := time.ParseDuration(getEnv("OAUTH_JWKS_REFRESH_INTERVAL", "1m"))
+	if err != nil {
+		return runtimeServerConfig{}, fmt.Errorf("parse jwks refresh interval: %w", err)
 	}
+	return runtimeServerConfig{
+		ListenAddr:               getEnv("LISTEN_ADDR", ":8443"),
+		PostgresDSN:              mustEnv("POSTGRES_DSN"),
+		TrustDomain:              trustDomain,
+		OAuthIssuer:              oauthIssuer,
+		OAuthAudience:            getEnv("OAUTH_AUDIENCE", "secret-store-api"),
+		OAuthJWKSURL:             getEnv("OAUTH_JWKS_URL", strings.TrimRight(oauthIssuer, "/")+"/.well-known/jwks.json"),
+		OAuthJWKSRefreshInterval: jwksRefreshInterval,
+		OAuthServerID:            getEnv("OAUTH_SERVER_SPIFFE_ID", fmt.Sprintf("spiffe://%s/ns/secret-store/sa/oauth-svid-as", trustDomain)),
+		PolicyPath:               getEnv("POLICY_PATH", "/etc/oauth/policy/policy.json"),
+		VaultAddress:             mustEnv("VAULT_ADDR"),
+		VaultCACertPath:          getEnv("VAULT_CACERT", "/etc/vault/tls/ca.crt"),
+		VaultServerName:          getEnv("VAULT_SERVER_NAME", "vault.vault.svc.cluster.local"),
+		VaultCertRole:            getEnv("VAULT_CERT_ROLE", "secret-store-api"),
+		TransitKeyPrefix:         strings.TrimSpace(os.Getenv("TRANSIT_KEY_PREFIX")),
+	}, nil
 }
 
 func loadClientConfig() (clientConfig, error) {

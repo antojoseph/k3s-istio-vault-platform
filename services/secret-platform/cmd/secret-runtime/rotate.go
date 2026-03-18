@@ -9,7 +9,7 @@ import (
 )
 
 func runRotateOnce(ctx context.Context, source *workloadapi.X509Source) error {
-	cfg := loadRuntimeServerConfig()
+	cfg, err := loadRuntimeServerConfig()
 	db, err := createDBPool(ctx, cfg.PostgresDSN)
 	if err != nil {
 		return err

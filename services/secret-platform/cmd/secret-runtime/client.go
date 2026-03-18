@@ -91,36 +91,82 @@ func runSyncEnv(ctx context.Context, source *workloadapi.X509Source) error {
 	}
 }
 
-func syncSecretToFile(ctx context.Context, oauthClient, secretStoreClient *http.Client, cfg clientConfig) error {
-	token, err := requestAccessToken(ctx, oauthClient, cfg.TokenURL, cfg.SecretScope)
+func runReadOnce(ctx context.Context, source *workloadapi.X509Source) error {
+	cfg, err := loadClientConfig()
 	if err != nil {
 		return err
+	}
+	if cfg.SecretScope == "" {
+		cfg.SecretScope = fmt.Sprintf("secret:read:%s/%s/%s/*", cfg.SecretTenant, cfg.SecretEnv, cfg.SecretApp)
+	}
+
+	oauthClient, err := newSPIFFEHTTPClient(source, cfg.OAuthServerID)
+	if err != nil {
+		return fmt.Errorf("create oauth client: %w", err)
+	}
+	secretStoreClient, err := newSPIFFEHTTPClient(source, cfg.StoreServerID)
+	if err != nil {
+		return fmt.Errorf("create secret store client: %w", err)
+	}
+
+	plaintext, err := readSecretPlaintext(ctx, oauthClient, secretStoreClient, cfg)
+	if err != nil {
+		return err
+	}
+	if cfg.OutputPath != "" {
+		if err := writeAtomically(cfg.OutputPath, plaintext); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stdout.Write(plaintext); err != nil {
+		return err
+	}
+	if len(plaintext) == 0 || plaintext[len(plaintext)-1] != '\n' {
+		if _, err := os.Stdout.Write([]byte("\n")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncSecretToFile(ctx context.Context, oauthClient, secretStoreClient *http.Client, cfg clientConfig) error {
+	plaintext, err := readSecretPlaintext(ctx, oauthClient, secretStoreClient, cfg)
+	if err != nil {
+		return err
+	}
+	return writeAtomically(cfg.OutputPath, plaintext)
+}
+
+func readSecretPlaintext(ctx context.Context, oauthClient, secretStoreClient *http.Client, cfg clientConfig) ([]byte, error) {
+	token, err := requestAccessToken(ctx, oauthClient, cfg.TokenURL, cfg.SecretScope)
+	if err != nil {
+		return nil, err
 	}
 
 	request, err := mustJSONRequest(http.MethodGet, secretEndpoint(cfg), nil, token)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	request = request.WithContext(ctx)
 
 	response, err := secretStoreClient.Do(request)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 300 {
-		return fmt.Errorf("secret read failed with %s", response.Status)
+		return nil, fmt.Errorf("secret read failed with %s", response.Status)
 	}
 
 	var payload secretValueResponse
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		return fmt.Errorf("decode secret payload: %w", err)
+		return nil, fmt.Errorf("decode secret payload: %w", err)
 	}
 	plaintext, err := base64.StdEncoding.DecodeString(payload.ValueB64)
 	if err != nil {
-		return fmt.Errorf("decode value_b64: %w", err)
+		return nil, fmt.Errorf("decode value_b64: %w", err)
 	}
-	return writeAtomically(cfg.OutputPath, plaintext)
+	return plaintext, nil
 }
 
 func secretEndpoint(cfg clientConfig) string {
