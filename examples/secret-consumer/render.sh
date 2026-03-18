@@ -29,11 +29,10 @@ fi
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 
-cat >"$TMP_DIR/kustomization.yaml" <<EOF
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - $SCRIPT_DIR
+cp "$SCRIPT_DIR"/kustomization.yaml "$TMP_DIR/kustomization.yaml"
+cp "$SCRIPT_DIR"/*.yaml "$TMP_DIR/"
+
+cat >>"$TMP_DIR/kustomization.yaml" <<EOF
 images:
   - name: codex/secret-runtime
     newName: $SECRET_RUNTIME_IMAGE_REPOSITORY
