@@ -8,6 +8,17 @@ metadata:
     argocd.argoproj.io/sync-wave: "10"
 spec:
   project: platform
+  ignoreDifferences:
+    - group: apps
+      kind: StatefulSet
+      name: spire-server
+      namespace: {{ .Values.spire.namespaces.server | quote }}
+      jqPathExpressions:
+        - '.spec.template.spec.serviceAccount'
+        - '.spec.volumeClaimTemplates[]?.apiVersion'
+        - '.spec.volumeClaimTemplates[]?.kind'
+        - '.spec.volumeClaimTemplates[]?.metadata.creationTimestamp'
+        - '.spec.volumeClaimTemplates[]?.status'
   destination:
     namespace: {{ .Values.spire.namespaces.server | quote }}
     server: https://kubernetes.default.svc
@@ -58,5 +69,6 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+      - RespectIgnoreDifferences=true
       - ServerSideApply=true
 {{- end }}
