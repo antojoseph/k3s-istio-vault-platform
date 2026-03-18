@@ -152,9 +152,12 @@ func loadSigningKey(path string) (*rsa.PrivateKey, *rsa.PublicKey, error) {
 	if block == nil {
 		return nil, nil, errors.New("signing key missing PEM block")
 	}
+	if privateKey, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return privateKey, &privateKey.PublicKey, nil
+	}
 	keyAny, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("parse pkcs8 private key: %w", err)
+		return nil, nil, fmt.Errorf("parse private key: %w", err)
 	}
 	privateKey, ok := keyAny.(*rsa.PrivateKey)
 	if !ok {
