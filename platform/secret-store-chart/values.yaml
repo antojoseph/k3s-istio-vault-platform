@@ -19,7 +19,7 @@ postgres:
 oauth:
   image:
     repository: codex/oauth-svid-as
-    tag: dev
+    tag: replace-me
   tokenTTL: 5m
   jwksRefreshInterval: 1m
   issuer: https://oauth-svid-as.secret-store.svc.cluster.local:8443
@@ -28,7 +28,7 @@ oauth:
 runtime:
   image:
     repository: codex/secret-runtime
-    tag: dev
+    tag: replace-me
   dbProxyPort: 6432
 
 rotation:

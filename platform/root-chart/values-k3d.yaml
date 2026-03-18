@@ -44,7 +44,7 @@ vault:
   storageSize: 10Gi
   image:
     repository: codex/vault-softhsm
-    tag: dev
+    tag: replace-me
 
 monitoring:
   alertmanagerReplicas: 1
@@ -55,10 +55,10 @@ secretStore:
   oauth:
     image:
       repository: codex/oauth-svid-as
-      tag: dev
+      tag: replace-me
   runtime:
     image:
       repository: codex/secret-runtime
-      tag: dev
+      tag: replace-me
   postgres:
     storageSize: 2Gi

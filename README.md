@@ -93,7 +93,7 @@ Set at least:
 - `GITOPS_REPO_URL`
 - `GITOPS_TARGET_REVISION`
 
-Keep `OAUTH_IMAGE_REPOSITORY=codex/oauth-svid-as`, `OAUTH_IMAGE_TAG=dev`, `SECRET_RUNTIME_IMAGE_REPOSITORY=codex/secret-runtime`, and `SECRET_RUNTIME_IMAGE_TAG=dev` unless you also change [bootstrap/build-local-images.sh](/Users/fork/live/bootstrap/build-local-images.sh).
+Keep the local repositories as `codex/oauth-svid-as`, `codex/secret-runtime`, and `codex/vault-softhsm` unless you also change [build-local-images.sh](/Users/fork/live/bootstrap/build-local-images.sh). Leave the tag variables unset unless you want to force one explicit immutable tag for the build.
 
 2. Create the cluster.
 
@@ -103,11 +103,13 @@ bootstrap/k3d-up.sh
 
 The script:
 
-- builds `codex/oauth-svid-as:dev`, `codex/secret-runtime:dev`, and `codex/vault-softhsm:dev`
+- generates one immutable local image tag for this bootstrap run
+- builds the OAuth, Secret Store runtime, and SoftHSM-capable Vault images with that tag
 - creates the `k3d` cluster
 - imports those images into the cluster
 - bootstraps Cilium and Argo CD
 - applies the root Argo application
+- writes the exact image refs to `bootstrap/.k3d/<cluster>/local-images.env`
 
 3. If `GITOPS_REPO_URL` is private, apply the Argo repository secret now.
 
@@ -165,7 +167,7 @@ VAULT_TOKEN="$VAULT_ROOT_TOKEN" platform/vault/bootstrap/configure-vault.sh
 9. Deploy the sample workload.
 
 ```sh
-kubectl apply -k examples/secret-consumer
+CLUSTER_NAME=<your-k3d-cluster> sh examples/secret-consumer/render.sh --apply
 kubectl -n prod-payments rollout status deploy/payments-api --timeout=5m
 ```
 
@@ -297,7 +299,9 @@ Use the same guidance as the Docker profile:
 13. Deploy the sample workload.
 
 ```sh
-kubectl apply -k examples/secret-consumer
+SECRET_RUNTIME_IMAGE_REPOSITORY=<published-repo> \
+SECRET_RUNTIME_IMAGE_TAG=<immutable-tag> \
+sh examples/secret-consumer/render.sh --apply
 kubectl -n prod-payments rollout status deploy/payments-api --timeout=5m
 ```
 
@@ -324,14 +328,15 @@ Manual:
 - Vault initialization and unseal
 - running [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh)
 - publishing custom images for the host `k3s` profile
+- publishing those host-profile images under immutable tags
 - adding an external KMS/HSM-backed Vault seal if you need KEKs rooted outside the cluster
 
 ## Notes
 
-- The `k3d` bootstrap builds the local `codex/oauth-svid-as:dev`, `codex/secret-runtime:dev`, and `codex/vault-softhsm:dev` images and imports them into the cluster automatically.
+- The `k3d` bootstrap now generates a unique local tag for each run, builds the local images with that tag, imports them, and records the exact refs in `bootstrap/.k3d/<cluster>/local-images.env`.
 - Vault is no longer the consumer-facing secret store. Runtime secret reads go through the `Secret Store API`, which stores ciphertext in Postgres and uses Vault Transit only for DEK wrap and unwrap operations.
 - The Secret Store runtime now fetches the OAuth issuer JWKS over pinned SPIFFE mTLS instead of mounting a static verifier key, and the chart generates the Postgres password and OAuth signing key on first install if they do not already exist.
-- The sample workload under [examples/secret-consumer](/Users/fork/live/examples/secret-consumer) uses a SPIFFE CSI volume, mTLS to the OAuth and Secret Store services, and a tmpfs secret volume.
+- The sample workload under [examples/secret-consumer](/Users/fork/live/examples/secret-consumer) should be rendered with [render.sh](/Users/fork/live/examples/secret-consumer/render.sh) so it uses the same immutable `secret-runtime` image tag as the cluster.
 - The `secret-store-seed` job is an Argo PostSync hook. It can fail if Vault is still sealed or not yet configured; re-sync the `secret-store` application after Vault bootstrap if needed.
 - The Docker profile uses a SoftHSM-capable Vault image, but Vault still runs with the software seal in this repo because PKCS#11 sealing is not available in Vault OSS. External KMS or HSM integration remains a production follow-up if you need literal KEKs rooted outside the cluster.
 - Manual Vault init and unseal are documented here as bootstrap steps, not as the recommended steady-state production posture.

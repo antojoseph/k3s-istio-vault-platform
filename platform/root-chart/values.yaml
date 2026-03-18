@@ -132,14 +132,14 @@ secretStore:
   oauth:
     image:
       repository: registry.example.com/platform/oauth-svid-as
-      tag: latest
+      tag: replace-with-immutable-tag
     tokenTTL: 5m
     issuer: https://oauth-svid-as.secret-store.svc.cluster.local:8443
     audience: secret-store-api
   runtime:
     image:
       repository: registry.example.com/platform/secret-runtime
-      tag: latest
+      tag: replace-with-immutable-tag
     vaultAddress: https://vault.vault.svc.cluster.local:8200
     vaultCertAuthRole: secret-store-api
     transitKeyPrefix: payments-prod

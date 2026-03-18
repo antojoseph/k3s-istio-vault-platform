@@ -8,7 +8,7 @@ This profile runs the platform stack inside Docker using `k3d`.
 - `kube-vip` and `MetalLB` are not used.
 - Istio ingress is exposed through the `k3d` load balancer on host ports `8080` and `8443`.
 - Vault is reduced to `3` replicas and uses the default `local-path` storage class.
-- `bootstrap/k3d-up.sh` builds and imports the local `codex/oauth-svid-as:dev`, `codex/secret-runtime:dev`, and `codex/vault-softhsm:dev` images.
+- `bootstrap/k3d-up.sh` generates one immutable local tag, builds and imports the local OAuth, Secret Store, and SoftHSM-capable Vault images with that tag, and writes the refs to `bootstrap/.k3d/<cluster>/local-images.env`.
 
 ## Bootstrap
 
@@ -18,7 +18,7 @@ This profile runs the platform stack inside Docker using `k3d`.
 4. Wait for `spire`, `vault`, and `secret-store` to become healthy.
 5. Initialize and unseal Vault.
 6. Run `platform/vault/bootstrap/configure-vault.sh`.
-7. Apply the example workload and smoke-test ingress.
+7. Render and apply the example workload with `CLUSTER_NAME=<cluster> sh examples/secret-consumer/render.sh --apply`, then smoke-test ingress.
 
 ## Smoke Test
 

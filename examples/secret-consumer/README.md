@@ -12,11 +12,13 @@ This example deploys a workload into `prod-payments` and retrieves a static secr
 ## Apply
 
 ```sh
-kubectl apply -k examples/secret-consumer
+CLUSTER_NAME=docker-platform-hardened \
+sh examples/secret-consumer/render.sh --apply
 ```
 
 ## Notes
 
+- The base manifest intentionally does not ship with a real `secret-runtime` tag. For `k3d`, `bootstrap/k3d-up.sh` writes the generated immutable image refs to `bootstrap/.k3d/<cluster>/local-images.env`, and `render.sh` uses that file when `CLUSTER_NAME` is set.
 - The pod runs with Istio sidecar injection enabled and relies on Istio CNI so it can stay inside the namespace's `restricted` Pod Security profile.
 - `automountServiceAccountToken` is disabled. The pod gets its workload identity from SPIRE through the `csi.spiffe.io` volume mounted at `/spiffe-workload-api`.
 - The `secret-sync` sidecar requests a short-lived cert-bound token from `oauth-svid-as`, then fetches the secret from `secret-store-api`, and writes `/run/secrets/app.env` into an in-memory volume.

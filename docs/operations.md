@@ -37,9 +37,9 @@ The Vault bootstrap script now configures:
 
 ## Docker Profile
 
-- `bootstrap/k3d-up.sh` builds the local OAuth, Secret Store, and SoftHSM-capable Vault images before creating the cluster.
-- After the cluster is created, the script imports those images into `k3d` and then bootstraps Cilium and Argo CD.
-- Re-run `bootstrap/build-local-images.sh` if you change the Go services and want to refresh the local images.
+- `bootstrap/k3d-up.sh` generates one immutable local image tag per run before creating the cluster.
+- After the images are built and imported, the script records the exact refs in `bootstrap/.k3d/<cluster>/local-images.env`.
+- Re-run `bootstrap/build-local-images.sh` if you change the Go services and want to refresh the local images. If you do, use a new immutable tag or let the script generate one.
 - The Docker profile does not enable a PKCS#11 seal because Vault OSS cannot use the Enterprise HSM binary path required for `pkcs11`.
 
 ## Secret Store Runtime

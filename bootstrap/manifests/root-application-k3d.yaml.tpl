@@ -36,6 +36,9 @@ spec:
         vault:
           replicas: ${VAULT_REPLICAS}
           storageSize: ${VAULT_STORAGE_SIZE}
+          image:
+            repository: ${VAULT_IMAGE_REPOSITORY}
+            tag: ${VAULT_IMAGE_TAG}
         secretStore:
           oauth:
             image:

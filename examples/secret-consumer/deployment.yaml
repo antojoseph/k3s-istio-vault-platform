@@ -25,7 +25,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: secret-sync
-          image: codex/secret-runtime:dev
+          image: codex/secret-runtime:replace-me
           imagePullPolicy: IfNotPresent
           args:
             - sync-env
