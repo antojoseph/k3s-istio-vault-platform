@@ -42,6 +42,7 @@ istio:
     excludeNamespaces:
       - istio-system
       - kube-system
+      - secret-store
 
 ingress:
   service:
