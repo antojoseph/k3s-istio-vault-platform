@@ -12,9 +12,9 @@ spec:
     namespace: {{ .Values.spire.namespaces.server | quote }}
     server: https://kubernetes.default.svc
   source:
-    repoURL: https://spiffe.github.io/helm-charts-hardened/
-    chart: spire-crds
-    targetRevision: {{ .Values.versions.spireChart | quote }}
+    repoURL: https://github.com/spiffe/helm-charts-hardened.git
+    path: charts/spire-crds
+    targetRevision: {{ printf "spire-%s" .Values.versions.spireChart | quote }}
     helm:
       releaseName: spire-crds
   syncPolicy:
