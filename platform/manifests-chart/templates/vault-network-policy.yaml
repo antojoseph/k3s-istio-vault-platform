@@ -20,6 +20,20 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
+              kubernetes.io/metadata.name: secret-store
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - secret-store-api
+                  - secret-store-rotator
+      ports:
+        - port: 8200
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
               platform.codex.io/secret-consumers: "true"
       ports:
         - port: 8200
