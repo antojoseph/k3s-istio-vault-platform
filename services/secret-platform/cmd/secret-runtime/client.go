@@ -125,7 +125,7 @@ func writeAtomically(path string, contents []byte) error {
 		return err
 	}
 	tempPath := path + ".tmp"
-	if err := os.WriteFile(tempPath, contents, 0o600); err != nil {
+	if err := os.WriteFile(tempPath, contents, 0o640); err != nil {
 		return err
 	}
 	return os.Rename(tempPath, path)

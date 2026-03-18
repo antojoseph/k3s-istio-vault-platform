@@ -19,6 +19,7 @@ spec:
       serviceAccountName: payments-api
       automountServiceAccountToken: false
       securityContext:
+        fsGroup: 65532
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
@@ -50,6 +51,7 @@ spec:
             capabilities:
               drop:
                 - ALL
+            runAsGroup: 65532
             runAsNonRoot: true
             runAsUser: 100
             seccompProfile:
@@ -71,6 +73,7 @@ spec:
             capabilities:
               drop:
                 - ALL
+            runAsGroup: 65532
             runAsNonRoot: true
             runAsUser: 65532
             seccompProfile:

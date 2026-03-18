@@ -292,7 +292,7 @@ func (s *secretServer) readSecret(ctx context.Context, tenant, environment, app,
 		ciphertext        []byte
 		wrappedDEK        string
 		nonce             []byte
-		aadJSON           []byte
+		storedAADJSON     []byte
 		transitKeyName    string
 		transitKeyVersion int
 		labelsJSON        []byte
@@ -303,12 +303,17 @@ func (s *secretServer) readSecret(ctx context.Context, tenant, environment, app,
 		&ciphertext,
 		&wrappedDEK,
 		&nonce,
-		&aadJSON,
+		&storedAADJSON,
 		&transitKeyName,
 		&transitKeyVersion,
 		&labelsJSON,
 	); err != nil {
 		return secretValueResponse{}, 0, err
+	}
+
+	aadJSON, err := canonicalAAD(tenant, environment, app, name, versionNumber)
+	if err != nil {
+		return secretValueResponse{}, 0, fmt.Errorf("rebuild aad: %w", err)
 	}
 
 	plaintext, err := s.decryptSecret(ctx, ciphertext, wrappedDEK, nonce, aadJSON, transitKeyName)

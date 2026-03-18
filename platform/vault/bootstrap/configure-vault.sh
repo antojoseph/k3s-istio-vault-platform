@@ -12,7 +12,7 @@ TRUST_DOMAIN=${TRUST_DOMAIN:-cluster.local}
 VAULT_CERT_ROLE=${VAULT_CERT_ROLE:-secret-store-api}
 VAULT_JWT_ROLE=${VAULT_JWT_ROLE:-secret-store-api}
 VAULT_JWT_AUDIENCE=${VAULT_JWT_AUDIENCE:-vault}
-SPIRE_OIDC_DISCOVERY_URL=${SPIRE_OIDC_DISCOVERY_URL:-https://spire-oidc-discovery-provider.spire-server.svc.cluster.local}
+SPIRE_OIDC_DISCOVERY_URL=${SPIRE_OIDC_DISCOVERY_URL:-https://spire-spiffe-oidc-discovery-provider.spire-server.svc.cluster.local}
 TRANSIT_KEY_NAME=${TRANSIT_KEY_NAME:-payments-prod-api}
 SECRET_STORE_SPIFFE_ID=${SECRET_STORE_SPIFFE_ID:-spiffe://$TRUST_DOMAIN/ns/secret-store/sa/secret-store-api}
 
