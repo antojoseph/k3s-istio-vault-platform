@@ -17,6 +17,11 @@ metadata:
   name: secret-store-postgres
   namespace: {{ .Values.namespace }}
 spec:
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  podManagementPolicy: OrderedReady
+  revisionHistoryLimit: 10
   serviceName: secret-store-postgres
   replicas: 1
   selector:
@@ -36,8 +41,10 @@ spec:
       containers:
         - name: postgres
           image: {{ printf "%s:%s" .Values.postgres.image.repository .Values.postgres.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5432
+              protocol: TCP
           env:
             - name: POSTGRES_USER
               valueFrom:
@@ -66,18 +73,38 @@ spec:
           readinessProbe:
             tcpSocket:
               port: 5432
+            failureThreshold: 3
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
           livenessProbe:
             tcpSocket:
               port: 5432
+            failureThreshold: 3
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          resources: {}
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
           volumeMounts:
             - name: postgres-data
               mountPath: /var/lib/postgresql/data
             - name: postgres-init
               mountPath: /docker-entrypoint-initdb.d
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      terminationGracePeriodSeconds: 30
       volumes:
         - name: postgres-init
           configMap:
             name: postgres-init
+            defaultMode: 420
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      partition: 0
   volumeClaimTemplates:
     - metadata:
         name: postgres-data
@@ -87,3 +114,4 @@ spec:
         resources:
           requests:
             storage: {{ .Values.postgres.storageSize | quote }}
+        volumeMode: Filesystem

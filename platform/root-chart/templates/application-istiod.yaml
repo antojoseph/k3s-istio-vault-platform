@@ -7,6 +7,12 @@ metadata:
     argocd.argoproj.io/sync-wave: "30"
 spec:
   project: platform
+  ignoreDifferences:
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+      name: istio-validator-istio-system
+      jqPathExpressions:
+        - '.webhooks[]?.clientConfig.caBundle'
   destination:
     namespace: istio-system
     server: https://kubernetes.default.svc
