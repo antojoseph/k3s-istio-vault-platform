@@ -26,6 +26,13 @@ command -v helm >/dev/null 2>&1 || {
   exit 1
 }
 
+command -v kubectl >/dev/null 2>&1 || {
+  echo "kubectl is required" >&2
+  exit 1
+}
+
+kubectl apply -f "$SCRIPT_DIR/manifests/cilium-cni-config.yaml" >/dev/null
+
 helm repo add cilium https://helm.cilium.io/ >/dev/null
 helm repo update cilium >/dev/null
 

@@ -2,6 +2,8 @@ kubeProxyReplacement: false
 
 cni:
   exclusive: false
+  customConf: true
+  configMap: cilium-cni-configuration
 
 ipam:
   mode: kubernetes

@@ -25,6 +25,7 @@ istio:
   pilotReplicaCount: 1
   cni:
     excludeNamespaces:
+      - istio-system
       - kube-system
 
 ingress:
