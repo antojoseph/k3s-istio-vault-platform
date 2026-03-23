@@ -20,35 +20,43 @@ The repo now contains a working secret platform with these major parts:
 - `SPIRE` for SPIFFE X.509 workload identity
 - `Vault` with Raft storage, Transit, cert auth, and audit devices
 - `secret-store-api` as the consumer-facing secret service
-- `oauth-svid-as` as the cert-bound token issuer
+- `oauth-svid-as` as the management-token issuer
+- `execution-broker` as the run-read token issuer
 - `Postgres` as the durable ciphertext and metadata store
 - `secret-store-rotator` for key rotation and secret re-encryption
+- Vault database secrets engine roles for dynamic Postgres credentials
 - an example `payments-api` workload that retrieves secrets without using Kubernetes `Secret` objects
 
 ## Security Model Implemented
 
 The current runtime path is:
 
-1. a workload gets a SPIFFE X.509 SVID from SPIRE
-2. it calls `oauth-svid-as` over direct mTLS with a pinned expected SPIFFE ID
-3. `oauth-svid-as` issues a short-lived cert-bound JWT
-4. the workload calls `secret-store-api` over direct mTLS with that token
-5. `secret-store-api` verifies the peer certificate, the token signature and claims, the `cnf` certificate thumbprint, and the requested scope
-6. `secret-store-api` loads ciphertext from Postgres
-7. `secret-store-api` unwraps the DEK through Vault Transit
-8. `secret-store-api` decrypts locally with AES-GCM and returns plaintext
+1. a trusted controller creates a per-run namespace and per-run service account
+2. the workload gets a SPIFFE X.509 SVID from SPIRE that is unique to that run identity
+3. the controller registers that exact run SPIFFE ID with `execution-broker`
+4. the workload calls `execution-broker` over direct mTLS with a pinned expected SPIFFE ID
+5. `execution-broker` issues a short-lived cert-bound run-read JWT
+6. the workload calls `secret-store-api` over direct mTLS with that token
+7. `secret-store-api` verifies the peer certificate, the token issuer and claims, the `cnf` certificate thumbprint, the `token_use`, the `run_id`, and the requested scope
+8. `secret-store-api` loads ciphertext from Postgres
+9. `secret-store-api` unwraps the DEK through Vault Transit
+10. `secret-store-api` decrypts locally with AES-GCM and returns plaintext
 
 Security controls implemented in code and manifests:
 
 - workload identity uses SPIFFE X.509 SVIDs, not long-lived shared API keys
-- `oauth-svid-as` issues short-lived JWTs with `iss`, `sub`, `aud`, `exp`, `nbf`, `jti`, `scp`, and `cnf.x5t#S256`
+- reads are bound to per-run SPIFFE IDs by creating a namespace and service account per run
+- `execution-broker` issues short-lived run-read JWTs with `iss`, `sub`, `aud`, `exp`, `nbf`, `jti`, `scp`, `token_use`, `run_id`, and `cnf.x5t#S256`
+- `oauth-svid-as` issues short-lived management JWTs and rejects `secret:read:` scopes
 - `secret-store-api` validates JWTs against issuer JWKS fetched over pinned SPIFFE mTLS
 - token verification refreshes JWKS by `kid` and retries once on stale-key conditions
-- Secret Store authorization is deny-by-default and exact-scope
+- Secret Store authorization is deny-by-default, exact-scope, issuer-aware, and `token_use`-aware
+- `DELETE` now requires `secret:delete:` and is no longer authorized by `secret:rotate:`
 - Secret Store to Vault runtime auth uses Vault cert auth, not Kubernetes JWT auth
-- Secret Store to Postgres uses a local Unix socket plus a separate SPIFFE-mTLS proxy hop between pods
+- Secret Store API, execution broker, and rotator use Vault-issued dynamic Postgres credentials instead of pod-mounted static DB passwords
+- Secret Store to Postgres uses a local Unix socket plus a separate SPIFFE-mTLS proxy hop between pods during runtime
 - plaintext secret material is delivered to workloads on a memory-backed `emptyDir`
-- Vault audit devices are enabled, and Secret Store access decisions are written to Postgres audit tables
+- Vault audit devices are enabled, and Secret Store plus execution-broker access decisions are written to Postgres audit tables
 
 ## Storage and Encryption Model Implemented
 
@@ -91,20 +99,23 @@ The rotation path uses:
 ### Secret Runtime Architecture
 
 - replaced direct workload-to-Vault secret reads with a dedicated `secret-store-api`
-- added `oauth-svid-as` for cert-bound token issuance
+- split token issuance into `oauth-svid-as` for management and `execution-broker` for run reads
 - moved durable secret storage to Postgres
 - kept Vault in the runtime path only for Transit and cert auth
 
 ### Hardening Work
 
 - moved workload identity to SPIRE-backed X.509 SVIDs
-- implemented pinned mTLS for `payments-api -> oauth-svid-as`
+- implemented per-run workload isolation with unique run namespaces and service accounts
+- implemented pinned mTLS for `payments-api -> execution-broker`
 - implemented pinned mTLS for `payments-api -> secret-store-api`
-- implemented cert-bound OAuth-style bearer tokens
-- added exact-scope authorization based on SPIFFE ID and `scp`
-- added Vault cert auth for `secret-store-api` and `secret-store-rotator`
+- implemented cert-bound bearer tokens for both run-read and management paths
+- added exact-scope authorization based on SPIFFE ID, issuer, `token_use`, and `scp`
+- split `delete` from `rotate`
+- added Vault cert auth for `secret-store-api`, `secret-store-rotator`, `execution-broker`, and `secret-store-db-bootstrap`
+- added Vault database secrets engine roles for dynamic Postgres credentials
 - added Secret Store JWKS refresh and stale-key retry logic
-- added structured audit logging for token issuance and secret access decisions
+- added structured audit logging for management token issuance, run registration, run-token issuance, and secret access decisions
 - added rotation support with new-version writes
 
 ### Local `k3d` and Image Workflow
@@ -149,7 +160,8 @@ The implementation work has been validated with:
 - chart rendering for the root chart and Secret Store chart
 - `kubectl kustomize` for the sample workload
 - live `k3d` cluster convergence through Argo CD
-- direct one-shot secret retrieval from the `payments-api` workload identity
+- direct one-shot secret retrieval from the `run-payments-demo` workload identity
+- auth tests covering delete-vs-rotate, `sub` mismatch, `cnf` mismatch, `token_use`, and read-token requirements
 - ingress verification returning:
 
 ```text
@@ -182,6 +194,7 @@ These are still true by design:
 - Vault OSS still cannot satisfy the full "KEKs rooted in an external KMS/HSM" requirement on its own in this repo
 - Argo repository credentials are not bootstrapped automatically
 - the `secret-store-seed` job can fail if Vault is sealed or not yet configured and may need a re-sync after Vault bootstrap
+- the `postgres-auth` secret still exists for the Postgres server and the DB bootstrap path, but application pods no longer mount those static credentials
 
 ## Current Recommendation
 
@@ -191,7 +204,10 @@ If you need the repo to recreate the current local environment from scratch, tre
 2. let `bootstrap/k3d-up.sh` generate immutable local tags
 3. initialize and unseal Vault manually
 4. run `configure-vault.sh`
-5. apply the sample workload with `sh examples/secret-consumer/render.sh --apply`
-6. verify secret retrieval with `secret-runtime read-once`
+5. let Argo run the `secret-store-db-bootstrap` and `secret-store-seed` hooks
+6. apply the sample workload with `sh examples/secret-consumer/render.sh --apply`
+7. verify secret retrieval with `secret-runtime read-once`
+
+The sample renderer now uses a controller start job to create the run namespace and service account before applying workload manifests, and the controller `end-run` path waits for namespace deletion to complete before `render.sh --cleanup` returns.
 
 If you need a higher-assurance production posture after that, the next major follow-up is external KMS/HSM-backed Vault sealing and key-root management.

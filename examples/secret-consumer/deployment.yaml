@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: payments-api
-  namespace: prod-payments
+  namespace: run-payments-demo
 spec:
   replicas: 1
   selector:
@@ -16,7 +16,7 @@ spec:
         proxy.istio.io/config: '{ "holdApplicationUntilProxyStarts": true }'
         traffic.sidecar.istio.io/excludeOutboundPorts: "8443"
     spec:
-      serviceAccountName: payments-api
+      serviceAccountName: run-payments-demo
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 65532
@@ -30,12 +30,12 @@ spec:
           args:
             - sync-env
           env:
-            - name: OAUTH_TOKEN_URL
-              value: https://oauth-svid-as.secret-store.svc.cluster.local:8443/oauth2/token
+            - name: EXECUTION_BROKER_URL
+              value: https://execution-broker.secret-store.svc.cluster.local:8443
             - name: SECRET_STORE_URL
               value: https://secret-store-api.secret-store.svc.cluster.local:8443
-            - name: OAUTH_SERVER_SPIFFE_ID
-              value: spiffe://cluster.local/ns/secret-store/sa/oauth-svid-as
+            - name: EXECUTION_BROKER_SERVER_SPIFFE_ID
+              value: spiffe://cluster.local/ns/secret-store/sa/execution-broker
             - name: SECRET_STORE_SERVER_SPIFFE_ID
               value: spiffe://cluster.local/ns/secret-store/sa/secret-store-api
             - name: SECRET_TENANT
@@ -46,6 +46,8 @@ spec:
               value: api
             - name: SECRET_NAME
               value: env
+            - name: RUN_ID
+              value: payments-demo
             - name: OUTPUT_PATH
               value: /run/secrets/app.env
             - name: SPIFFE_ENDPOINT_SOCKET

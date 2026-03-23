@@ -5,6 +5,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ENV_FILE=${ENV_FILE:-"$SCRIPT_DIR/cluster.env"}
 ARGOCD_VALUES_FILE=${ARGOCD_VALUES_FILE:-"$SCRIPT_DIR/values/argocd-values.yaml"}
 ROOT_APPLICATION_TEMPLATE=${ROOT_APPLICATION_TEMPLATE:-"$SCRIPT_DIR/manifests/root-application.yaml.tpl"}
+BOOTSTRAP_ROLLOUT_TIMEOUT=${BOOTSTRAP_ROLLOUT_TIMEOUT:-15m}
 
 if [ ! -f "$ENV_FILE" ]; then
   echo "missing env file: $ENV_FILE" >&2
@@ -61,6 +62,6 @@ helm upgrade --install argocd argo/argo-cd \
   --set crds.install=true \
   --wait
 
-kubectl -n argocd rollout status deploy/argocd-server --timeout=5m
+kubectl -n argocd rollout status deploy/argocd-server --timeout="$BOOTSTRAP_ROLLOUT_TIMEOUT"
 
 envsubst < "$ROOT_APPLICATION_TEMPLATE" | kubectl apply -f -

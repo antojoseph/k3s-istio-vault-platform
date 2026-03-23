@@ -1,0 +1,174 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: execution-broker
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app: execution-broker
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443
+---
+{{- $existingExecutionBrokerSecret := lookup "v1" "Secret" .Values.namespace "execution-broker-signing-key" -}}
+{{- $executionBrokerSigningKeyChecksum := "" -}}
+{{- if and $existingExecutionBrokerSecret (hasKey $existingExecutionBrokerSecret.data "private.pem") -}}
+{{- $executionBrokerSigningKeyChecksum = (index $existingExecutionBrokerSecret.data "private.pem" | b64dec | sha256sum) -}}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: execution-broker
+  namespace: {{ .Values.namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: execution-broker
+  template:
+    metadata:
+      annotations:
+        checksum/execution-broker-policy: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
+        checksum/execution-broker-signing-key: {{ $executionBrokerSigningKeyChecksum | quote }}
+      labels:
+        app: execution-broker
+    spec:
+      serviceAccountName: execution-broker
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: execution-broker
+          image: {{ printf "%s:%s" .Values.runtime.image.repository .Values.runtime.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - broker
+          env:
+            - name: LISTEN_ADDR
+              value: :8443
+            - name: POSTGRES_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-auth
+                  key: database
+            - name: POSTGRES_HOST
+              value: /var/run/secret-store-postgres
+            - name: POSTGRES_PORT
+              value: {{ printf "%d" (int .Values.runtime.dbProxyPort) | quote }}
+            - name: POSTGRES_SSLMODE
+              value: disable
+            - name: POSTGRES_DB_ROLE
+              value: {{ .Values.executionBroker.dbRole | quote }}
+            - name: POSTGRES_LEASE_REFRESH_BEFORE
+              value: 2m
+            - name: TRUST_DOMAIN
+              value: {{ .Values.trustDomain | quote }}
+            - name: EXECUTION_BROKER_ISSUER
+              value: {{ .Values.executionBroker.issuer | quote }}
+            - name: EXECUTION_BROKER_AUDIENCE
+              value: {{ .Values.executionBroker.audience | quote }}
+            - name: EXECUTION_BROKER_TOKEN_TTL
+              value: {{ .Values.executionBroker.tokenTTL | quote }}
+            - name: EXECUTION_BROKER_MAX_RUN_TTL
+              value: {{ .Values.executionBroker.maxRunTTL | quote }}
+            - name: EXECUTION_BROKER_SIGNING_KEY_PATH
+              value: /etc/execution-broker/keys/private.pem
+            - name: EXECUTION_BROKER_POLICY_PATH
+              value: /etc/execution-broker/policy/policy.json
+            - name: VAULT_ADDR
+              value: {{ .Values.vault.address | quote }}
+            - name: VAULT_CACERT
+              value: /etc/vault/tls/ca.crt
+            - name: VAULT_SERVER_NAME
+              value: vault.vault.svc.cluster.local
+            - name: VAULT_CERT_ROLE
+              value: {{ .Values.executionBroker.vaultCertAuthRole | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/socket
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: 8443
+            initialDelaySeconds: 45
+            periodSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
+            - name: execution-broker-signing-key
+              mountPath: /etc/execution-broker/keys
+              readOnly: true
+            - name: execution-broker-policy
+              mountPath: /etc/execution-broker/policy
+              readOnly: true
+            - name: vault-ca
+              mountPath: /etc/vault/tls
+              readOnly: true
+            - name: postgres-proxy-socket
+              mountPath: /var/run/secret-store-postgres
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+        - name: postgres-client-proxy
+          image: {{ printf "%s:%s" .Values.runtime.image.repository .Values.runtime.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - tcp-proxy
+          env:
+            - name: PROXY_MODE
+              value: client
+            - name: PROXY_LISTEN_NETWORK
+              value: unix
+            - name: PROXY_LISTEN_ADDR
+              value: {{ printf "/var/run/secret-store-postgres/.s.PGSQL.%d" (int .Values.runtime.dbProxyPort) | quote }}
+            - name: PROXY_UPSTREAM_ADDR
+              value: {{ printf "secret-store-postgres.%s.svc.cluster.local:%d" .Values.namespace (int .Values.postgres.proxyPort) | quote }}
+            - name: PROXY_UPSTREAM_SPIFFE_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/secret-store-postgres" .Values.trustDomain .Values.namespace | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/socket
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
+            - name: postgres-proxy-socket
+              mountPath: /var/run/secret-store-postgres
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: execution-broker-signing-key
+          secret:
+            secretName: execution-broker-signing-key
+        - name: execution-broker-policy
+          configMap:
+            name: execution-broker-policy
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+        - name: postgres-proxy-socket
+          emptyDir: {}
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

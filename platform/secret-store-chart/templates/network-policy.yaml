@@ -1,12 +1,35 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: secret-store-ingress
+  name: oauth-svid-as-ingress
   namespace: {{ .Values.namespace }}
 spec:
   podSelector:
     matchLabels:
       app: oauth-svid-as
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              platform.codex.io/secret-consumers: "true"
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.namespace }}
+      ports:
+        - protocol: TCP
+          port: 8443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: execution-broker-ingress
+  namespace: {{ .Values.namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: execution-broker
   policyTypes:
     - Ingress
   ingress:
@@ -63,7 +86,18 @@ spec:
                 operator: In
                 values:
                   - secret-store-api
+                  - execution-broker
                   - secret-store-rotator
       ports:
         - protocol: TCP
           port: {{ int .Values.postgres.proxyPort }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: vault
+        - podSelector:
+            matchLabels:
+              app: secret-store-db-bootstrap
+      ports:
+        - protocol: TCP
+          port: 5432

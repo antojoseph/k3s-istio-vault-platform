@@ -25,17 +25,35 @@ oauth:
   issuer: https://oauth-svid-as.secret-store.svc.cluster.local:8443
   audience: secret-store-api
 
+executionBroker:
+  tokenTTL: 5m
+  maxRunTTL: 2h
+  issuer: https://execution-broker.secret-store.svc.cluster.local:8443
+  audience: secret-store-api
+  vaultCertAuthRole: execution-broker
+  dbRole: execution-broker-db
+  policy:
+    subjects:
+      - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-workflow-controller
+        scopes: []
+
 runtime:
   image:
     repository: codex/secret-runtime
     tag: replace-me
   dbProxyPort: 6432
+  dbRole: secret-store-api-db
 
 rotation:
   enabled: true
   schedule: "0 3 1 * *"
   vaultCertAuthRole: secret-store-rotator
   dbProxyPort: 6432
+  dbRole: secret-store-rotator-db
+
+dbBootstrap:
+  vaultCertAuthRole: secret-store-db-bootstrap
+  databaseName: secret-store-postgres
 
 bootstrap:
   sampleSecret:
@@ -51,11 +69,9 @@ authorization:
   subjects:
     - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-store-api
       scopes: []
-    - spiffeID: spiffe://cluster.local/ns/prod-payments/sa/payments-api
-      scopes:
-        - secret:read:payments/prod/api/*
     - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-store-seed
       scopes:
-        - secret:read:payments/prod/api/*
         - secret:write:payments/prod/api/*
-        - secret:rotate:payments/prod/api/*
+    - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-admin
+      scopes:
+        - secret:delete:payments/prod/api/*

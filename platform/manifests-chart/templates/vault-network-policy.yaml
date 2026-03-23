@@ -27,7 +27,9 @@ spec:
                 operator: In
                 values:
                   - secret-store-api
+                  - execution-broker
                   - secret-store-rotator
+                  - secret-store-db-bootstrap
       ports:
         - port: 8200
           protocol: TCP

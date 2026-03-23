@@ -1,0 +1,58 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: payments-run-cleanup
+  namespace: secret-store
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      labels:
+        app: payments-run-cleanup
+    spec:
+      serviceAccountName: secret-workflow-controller
+      automountServiceAccountToken: true
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: end-run
+          image: codex/secret-runtime:replace-me
+          imagePullPolicy: IfNotPresent
+          args:
+            - end-run
+          env:
+            - name: EXECUTION_BROKER_URL
+              value: https://execution-broker.secret-store.svc.cluster.local:8443
+            - name: EXECUTION_BROKER_SERVER_SPIFFE_ID
+              value: spiffe://cluster.local/ns/secret-store/sa/execution-broker
+            - name: RUN_ID
+              value: payments-demo
+            - name: RUN_NAMESPACE
+              value: run-payments-demo
+            - name: RUN_SERVICE_ACCOUNT
+              value: run-payments-demo
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/socket
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 100
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

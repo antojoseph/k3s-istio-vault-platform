@@ -18,7 +18,8 @@ This profile runs the platform stack inside Docker using `k3d`.
 4. Wait for `spire`, `vault`, and `secret-store` to become healthy.
 5. Initialize and unseal Vault.
 6. Run `platform/vault/bootstrap/configure-vault.sh`.
-7. Render and apply the example workload with `CLUSTER_NAME=<cluster> sh examples/secret-consumer/render.sh --apply`, then smoke-test ingress.
+7. Render and apply the example workload with `CLUSTER_NAME=<cluster> sh examples/secret-consumer/render.sh --apply`, then smoke-test ingress. When finished, clean up the run with `CLUSTER_NAME=<cluster> sh examples/secret-consumer/render.sh --cleanup`.
+8. For a repo-owned validation pass against the already-running cluster, run `CLUSTER_NAME=<cluster> bootstrap/k3d-e2e.sh`.
 
 ## Smoke Test
 

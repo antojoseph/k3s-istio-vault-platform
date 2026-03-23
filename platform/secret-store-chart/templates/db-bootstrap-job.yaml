@@ -1,0 +1,90 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: secret-store-db-bootstrap
+  namespace: {{ .Values.namespace }}
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app: secret-store-db-bootstrap
+    spec:
+      serviceAccountName: secret-store-db-bootstrap
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: db-bootstrap
+          image: {{ printf "%s:%s" .Values.runtime.image.repository .Values.runtime.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - bootstrap-db
+          env:
+            - name: POSTGRES_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-auth
+                  key: database
+            - name: POSTGRES_DIRECT_HOST
+              value: {{ printf "secret-store-postgres.%s.svc.cluster.local" .Values.namespace | quote }}
+            - name: POSTGRES_DIRECT_PORT
+              value: "5432"
+            - name: POSTGRES_SSLMODE
+              value: disable
+            - name: POSTGRES_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-auth
+                  key: username
+            - name: POSTGRES_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-auth
+                  key: password
+            - name: VAULT_ADDR
+              value: {{ .Values.vault.address | quote }}
+            - name: VAULT_CACERT
+              value: /etc/vault/tls/ca.crt
+            - name: VAULT_SERVER_NAME
+              value: vault.vault.svc.cluster.local
+            - name: VAULT_CERT_ROLE
+              value: {{ .Values.dbBootstrap.vaultCertAuthRole | quote }}
+            - name: VAULT_DATABASE_NAME
+              value: {{ .Values.dbBootstrap.databaseName | quote }}
+            - name: SECRET_STORE_API_DB_ROLE
+              value: {{ .Values.runtime.dbRole | quote }}
+            - name: EXECUTION_BROKER_DB_ROLE
+              value: {{ .Values.executionBroker.dbRole | quote }}
+            - name: SECRET_STORE_ROTATOR_DB_ROLE
+              value: {{ .Values.rotation.dbRole | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/socket
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsUser: 65532
+            runAsGroup: 65532
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/vault/tls
+              readOnly: true
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

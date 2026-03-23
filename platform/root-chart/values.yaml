@@ -96,7 +96,9 @@ vault:
   allowedClientPrincipals:
     - cluster.local/ns/vault/sa/vault
     - cluster.local/ns/secret-store/sa/secret-store-api
+    - cluster.local/ns/secret-store/sa/execution-broker
     - cluster.local/ns/secret-store/sa/secret-store-rotator
+    - cluster.local/ns/secret-store/sa/secret-store-db-bootstrap
   serviceDnsNames:
     - vault.vault.svc
     - vault.vault.svc.cluster.local
@@ -136,6 +138,16 @@ secretStore:
     tokenTTL: 5m
     issuer: https://oauth-svid-as.secret-store.svc.cluster.local:8443
     audience: secret-store-api
+  executionBroker:
+    tokenTTL: 5m
+    maxRunTTL: 2h
+    issuer: https://execution-broker.secret-store.svc.cluster.local:8443
+    audience: secret-store-api
+    vaultCertAuthRole: execution-broker
+    policy:
+      subjects:
+        - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-workflow-controller
+          scopes: []
   runtime:
     image:
       repository: registry.example.com/platform/secret-runtime
@@ -143,9 +155,14 @@ secretStore:
     vaultAddress: https://vault.vault.svc.cluster.local:8200
     vaultCertAuthRole: secret-store-api
     transitKeyPrefix: payments-prod
+    dbRole: secret-store-api-db
   rotation:
     schedule: "0 3 1 * *"
     vaultCertAuthRole: secret-store-rotator
+    dbRole: secret-store-rotator-db
+  dbBootstrap:
+    vaultCertAuthRole: secret-store-db-bootstrap
+    databaseName: secret-store-postgres
   bootstrap:
     sampleSecret:
       tenant: payments
@@ -159,11 +176,9 @@ secretStore:
     subjects:
       - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-store-api
         scopes: []
-      - spiffeID: spiffe://cluster.local/ns/prod-payments/sa/payments-api
-        scopes:
-          - secret:read:payments/prod/api/*
       - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-store-seed
         scopes:
-          - secret:read:payments/prod/api/*
           - secret:write:payments/prod/api/*
-          - secret:rotate:payments/prod/api/*
+      - spiffeID: spiffe://cluster.local/ns/secret-store/sa/secret-admin
+        scopes:
+          - secret:delete:payments/prod/api/*

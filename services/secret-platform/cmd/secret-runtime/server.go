@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,19 +15,20 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/authorization"
-	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/spiffeutil"
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/dblease"
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/schema"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 )
 
 type secretServer struct {
-	cfg      runtimeServerConfig
-	db       *pgxpool.Pool
-	verifier *oauthVerifier
-	vault    *vaultClient
+	cfg               runtimeServerConfig
+	db                *dblease.PoolManager
+	managementVerifier *oauthVerifier
+	runVerifier       *oauthVerifier
+	vault             *vaultClient
 }
 
 type secretWriteRequest struct {
@@ -38,6 +40,9 @@ type authContext struct {
 	CallerSPIFFEID string
 	TokenID        string
 	Scopes         []string
+	Issuer         string
+	TokenUse       string
+	RunID          string
 }
 
 type secretValueResponse struct {
@@ -60,29 +65,35 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	if err != nil {
 		return err
 	}
-	policy, err := authorization.Load(cfg.PolicyPath)
-	if err != nil {
-		return err
-	}
-	peerAuthorizer, err := spiffeutil.AuthorizerForStrings(authorization.SubjectIDs(policy))
-	if err != nil {
-		return err
-	}
-	db, err := createDBPool(ctx, cfg.PostgresDSN)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
 
-	if err := migrateDatabase(ctx, db); err != nil {
-		return err
-	}
-
-	oauthClient, err := newSPIFFEHTTPClient(source, cfg.OAuthServerID)
+	managementOAuthClient, err := newSPIFFEHTTPClient(source, cfg.ManagementOAuthServerID)
 	if err != nil {
 		return err
 	}
-	verifier, err := newOAuthVerifier(ctx, oauthClient, cfg.OAuthJWKSURL, cfg.OAuthIssuer, cfg.OAuthAudience, cfg.OAuthJWKSRefreshInterval)
+	managementVerifier, err := newOAuthVerifier(
+		ctx,
+		managementOAuthClient,
+		cfg.ManagementOAuthJWKSURL,
+		cfg.ManagementOAuthIssuer,
+		cfg.ManagementOAuthAudience,
+		cfg.ManagementOAuthJWKSRefreshInterval,
+	)
+	if err != nil {
+		return err
+	}
+
+	executionBrokerClient, err := newSPIFFEHTTPClient(source, cfg.ExecutionBrokerServerID)
+	if err != nil {
+		return err
+	}
+	runVerifier, err := newOAuthVerifier(
+		ctx,
+		executionBrokerClient,
+		cfg.ExecutionBrokerJWKSURL,
+		cfg.ExecutionBrokerIssuer,
+		cfg.ExecutionBrokerAudience,
+		cfg.ExecutionBrokerJWKSRefreshInterval,
+	)
 	if err != nil {
 		return err
 	}
@@ -94,11 +105,13 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	defer vaultClient.Close()
 
 	server := &secretServer{
-		cfg:      cfg,
-		db:       db,
-		verifier: verifier,
-		vault:    vaultClient,
+		cfg:                cfg,
+		db:                 newPostgresPoolManager(vaultClient, cfg.PostgresDatabase, cfg.PostgresHost, cfg.PostgresPort, cfg.PostgresSSLMode, cfg.PostgresDBRole, cfg.PostgresLeaseRefreshBefore),
+		managementVerifier: managementVerifier,
+		runVerifier:        runVerifier,
+		vault:              vaultClient,
 	}
+	defer server.db.Close()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", server.handleHealthz)
@@ -107,7 +120,7 @@ func runServer(ctx context.Context, source *workloadapi.X509Source) error {
 	httpServer := &http.Server{
 		Addr:      cfg.ListenAddr,
 		Handler:   mux,
-		TLSConfig: tlsconfig.MTLSServerConfig(source, source, peerAuthorizer),
+		TLSConfig: tlsconfig.MTLSServerConfig(source, source, tlsconfig.AuthorizeAny()),
 	}
 
 	log.Printf("secret-runtime listening on %s", cfg.ListenAddr)
@@ -174,7 +187,7 @@ func (s *secretServer) handleSecrets(w http.ResponseWriter, r *http.Request) {
 		s.logAccess(r.Context(), versionID, authCtx, action, "allow", "")
 		writeJSON(w, http.StatusOK, map[string]int{"version": versionNumber})
 	case http.MethodDelete:
-		action := "rotate"
+		action := "delete"
 		authCtx, authErr := s.authenticateRequest(r, action, tenant, environment, app, name)
 		if authErr != nil {
 			s.logAuthenticationFailure(action, authCtx, authErr)
@@ -209,10 +222,21 @@ func (s *secretServer) authenticateRequest(r *http.Request, action, tenant, envi
 	if tokenString == "" {
 		return authCtx, &authError{Code: "missing_bearer_token"}
 	}
-	claims, preview, authErr := s.verifier.ValidateToken(r.Context(), tokenString)
+
+	requiredTokenUse := "management"
+	verifier := s.managementVerifier
+	if action == "read" {
+		requiredTokenUse = "run_read"
+		verifier = s.runVerifier
+	}
+
+	claims, preview, authErr := verifier.ValidateToken(r.Context(), tokenString)
 	if preview.Claims != nil {
 		authCtx.TokenID = preview.Claims.ID
 		authCtx.Scopes = preview.Claims.scopes()
+		authCtx.Issuer = preview.Claims.Issuer
+		authCtx.TokenUse = preview.Claims.TokenUse
+		authCtx.RunID = preview.Claims.RunID
 	}
 	if authErr != nil {
 		if authErr.KeyID == "" {
@@ -223,17 +247,33 @@ func (s *secretServer) authenticateRequest(r *http.Request, action, tenant, envi
 
 	authCtx.TokenID = claims.ID
 	authCtx.Scopes = claims.scopes()
-	if claims.Subject != spiffeID {
-		return authCtx, &authError{Code: "token_subject_mismatch", KeyID: preview.KeyID}
-	}
-	if claims.CNF.X5TS256 != certThumbprint(peerCert) {
-		return authCtx, &authError{Code: "token_certificate_binding_mismatch", KeyID: preview.KeyID}
-	}
-	if !scopeAllows(claims.scopes(), action, tenant, environment, app, name) {
-		return authCtx, &authError{Code: "token_scope_mismatch", KeyID: preview.KeyID}
+	authCtx.Issuer = claims.Issuer
+	authCtx.TokenUse = claims.TokenUse
+	authCtx.RunID = claims.RunID
+	if authzErr := authorizeTokenClaims(peerCert, spiffeID, claims, preview.KeyID, requiredTokenUse, action, tenant, environment, app, name); authzErr != nil {
+		return authCtx, authzErr
 	}
 
 	return authCtx, nil
+}
+
+func authorizeTokenClaims(peerCert *x509.Certificate, spiffeID string, claims *tokenClaims, keyID, requiredTokenUse, action, tenant, environment, app, name string) *authError {
+	if claims.Subject != spiffeID {
+		return &authError{Code: "token_subject_mismatch", KeyID: keyID}
+	}
+	if claims.CNF.X5TS256 != certThumbprint(peerCert) {
+		return &authError{Code: "token_certificate_binding_mismatch", KeyID: keyID}
+	}
+	if claims.TokenUse != requiredTokenUse {
+		return &authError{Code: "token_use_mismatch", KeyID: keyID}
+	}
+	if action == "read" && strings.TrimSpace(claims.RunID) == "" {
+		return &authError{Code: "token_missing_run_id", KeyID: keyID}
+	}
+	if !scopeAllows(claims.scopes(), action, tenant, environment, app, name) {
+		return &authError{Code: "token_scope_mismatch", KeyID: keyID}
+	}
+	return nil
 }
 
 func (s *secretServer) writeSecret(ctx context.Context, tenant, environment, app, name string, request secretWriteRequest, createdBy string) (int, int64, error) {
@@ -242,7 +282,11 @@ func (s *secretServer) writeSecret(ctx context.Context, tenant, environment, app
 		return 0, 0, fmt.Errorf("decode value_b64: %w", err)
 	}
 
-	tx, err := s.db.Begin(ctx)
+	pool, err := s.db.Pool(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin tx: %w", err)
 	}
@@ -324,7 +368,11 @@ func (s *secretServer) readSecret(ctx context.Context, tenant, environment, app,
 		transitKeyVersion int
 		labelsJSON        []byte
 	)
-	if err := s.db.QueryRow(ctx, query, args...).Scan(
+	pool, err := s.db.Pool(ctx)
+	if err != nil {
+		return secretValueResponse{}, 0, err
+	}
+	if err := pool.QueryRow(ctx, query, args...).Scan(
 		&versionID,
 		&versionNumber,
 		&ciphertext,
@@ -363,7 +411,11 @@ func (s *secretServer) readSecret(ctx context.Context, tenant, environment, app,
 }
 
 func (s *secretServer) deleteSecret(ctx context.Context, tenant, environment, app, name string) error {
-	_, err := s.db.Exec(ctx, `
+	pool, err := s.db.Pool(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = pool.Exec(ctx, `
 		UPDATE secret_entries
 		SET status = 'deleted', deleted_at = now(), updated_at = now()
 		WHERE tenant = $1 AND environment = $2 AND app = $3 AND name = $4
@@ -429,10 +481,16 @@ func (s *secretServer) logAccess(ctx context.Context, versionID int64, authCtx *
 	if authCtx == nil {
 		authCtx = &authContext{}
 	}
-	_, _ = s.db.Exec(ctx, `
-		INSERT INTO secret_access_log (secret_version_id, caller_spiffe_id, token_jti, action, decision, reason)
-		VALUES ($1, $2, $3, $4, $5, $6)
-	`, nullableID(versionID), authCtx.CallerSPIFFEID, authCtx.TokenID, action, decision, reason)
+	pool, err := s.db.Pool(ctx)
+	if err != nil {
+		return
+	}
+	_, _ = pool.Exec(ctx, `
+		INSERT INTO secret_access_log (
+			secret_version_id, caller_spiffe_id, token_jti, action, decision, reason, issuer, token_use, run_id
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`, nullableID(versionID), authCtx.CallerSPIFFEID, authCtx.TokenID, action, decision, reason, authCtx.Issuer, authCtx.TokenUse, authCtx.RunID)
 }
 
 func (s *secretServer) logDenied(ctx context.Context, versionID int64, authCtx *authContext, action, reason string) {
@@ -450,12 +508,20 @@ func (s *secretServer) logAuthenticationFailure(action string, authCtx *authCont
 		"decision":     "deny",
 		"action":       action,
 		"reason":       authErr.Code,
-		"issuer":       s.cfg.OAuthIssuer,
-		"expected_aud": s.cfg.OAuthAudience,
+	}
+	if authCtx != nil {
+		fields["issuer"] = authCtx.Issuer
+	}
+	if action == "read" {
+		fields["expected_aud"] = s.cfg.ExecutionBrokerAudience
+	} else {
+		fields["expected_aud"] = s.cfg.ManagementOAuthAudience
 	}
 	if authCtx != nil {
 		fields["caller_spiffe_id"] = authCtx.CallerSPIFFEID
 		fields["token_jti"] = authCtx.TokenID
+		fields["token_use"] = authCtx.TokenUse
+		fields["run_id"] = authCtx.RunID
 	}
 	if authErr.KeyID != "" {
 		fields["kid"] = authErr.KeyID
@@ -466,67 +532,10 @@ func (s *secretServer) logAuthenticationFailure(action string, authCtx *authCont
 	logStructured(fields)
 }
 
-func migrateDatabase(ctx context.Context, db *pgxpool.Pool) error {
-	statements := []string{
-		`
-			CREATE TABLE IF NOT EXISTS secret_entries (
-				id BIGSERIAL PRIMARY KEY,
-				tenant TEXT NOT NULL,
-				environment TEXT NOT NULL,
-				app TEXT NOT NULL,
-				name TEXT NOT NULL,
-				status TEXT NOT NULL DEFAULT 'active',
-				owner_principal TEXT NOT NULL,
-				labels JSONB NOT NULL DEFAULT '{}'::jsonb,
-				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				deleted_at TIMESTAMPTZ NULL,
-				UNIQUE (tenant, environment, app, name)
-			)
-		`,
-		`
-			CREATE TABLE IF NOT EXISTS secret_versions (
-				id BIGSERIAL PRIMARY KEY,
-				secret_entry_id BIGINT NOT NULL REFERENCES secret_entries(id) ON DELETE CASCADE,
-				version INTEGER NOT NULL,
-				ciphertext BYTEA NOT NULL,
-				wrapped_dek TEXT NOT NULL,
-				nonce BYTEA NOT NULL,
-				aad_json JSONB NOT NULL,
-				transit_key_name TEXT NOT NULL,
-				transit_key_version INTEGER NOT NULL,
-				created_by TEXT NOT NULL,
-				previous_version_id BIGINT NULL REFERENCES secret_versions(id) ON DELETE SET NULL,
-				rotation_reason TEXT NOT NULL DEFAULT '',
-				rewrapped_by TEXT NOT NULL DEFAULT '',
-				rotated_at TIMESTAMPTZ NULL,
-				created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-				UNIQUE (secret_entry_id, version)
-			)
-		`,
-		`
-			CREATE TABLE IF NOT EXISTS secret_access_log (
-				id BIGSERIAL PRIMARY KEY,
-				secret_version_id BIGINT NULL REFERENCES secret_versions(id) ON DELETE SET NULL,
-				caller_spiffe_id TEXT NOT NULL DEFAULT '',
-				token_jti TEXT NOT NULL DEFAULT '',
-				action TEXT NOT NULL,
-				decision TEXT NOT NULL,
-				reason TEXT NOT NULL DEFAULT '',
-				created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-			)
-		`,
-		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS previous_version_id BIGINT NULL`,
-		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS rotation_reason TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS rewrapped_by TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE secret_versions ADD COLUMN IF NOT EXISTS rotated_at TIMESTAMPTZ NULL`,
-	}
-	for _, statement := range statements {
-		if _, err := db.Exec(ctx, statement); err != nil {
-			return err
-		}
-	}
-	return nil
+func migrateDatabase(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}) error {
+	return schema.Apply(ctx, db)
 }
 
 func parseSecretPath(path string) (tenant, environment, app, name string, version *int, err error) {
