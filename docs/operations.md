@@ -15,7 +15,7 @@
 4. Wait for `spire-crds`, `spire`, `vault`, and `secret-store` to become healthy.
 5. Initialize and unseal Vault.
 6. Run [platform/vault/bootstrap/configure-vault.sh](/Users/fork/live/platform/vault/bootstrap/configure-vault.sh) with `VAULT_TOKEN` set.
-7. Confirm that the `secret-store-seed` job has completed successfully.
+7. Confirm that the `secret-store-db-bootstrap` and `secret-store-seed` jobs have completed successfully.
 8. Apply the example workload and verify ingress.
 
 ## Vault Bootstrap Guidance
@@ -30,8 +30,9 @@
 The Vault bootstrap script now configures:
 
 - `transit`
-- `cert` auth for the `secret-store-api` and `secret-store-rotator` SPIFFE identities
+- `cert` auth for the `secret-store-api`, `secret-store-rotator`, `execution-broker`, and `secret-store-db-bootstrap` SPIFFE identities
 - the `payments-prod-api` transit key used by the sample secret path
+- the Vault policies used by the API, rotator, execution broker, and DB bootstrap job
 - dual Vault audit devices
 - a `vault-ca` `ConfigMap` in `secret-store` and any namespace labeled `platform.codex.io/secret-consumers=true`
 
@@ -44,13 +45,16 @@ The Vault bootstrap script now configures:
 
 ## Secret Store Runtime
 
-- `oauth-svid-as` is the only component that mounts the OAuth signing key.
+- `oauth-svid-as` and `execution-broker` mount separate signing keys.
 - `secret-store-api` fetches the issuer JWKS over pinned SPIFFE mTLS at startup instead of mounting a public verifier key.
-- The Secret Store database password and OAuth signing key are generated on first install if the target secrets do not already exist.
+- `secret-store-api`, `execution-broker`, and `secret-store-rotator` fetch dynamic Postgres credentials from Vault instead of mounting static `PGUSER` and `PGPASSWORD` values.
+- `secret-store-db-bootstrap` is the only non-Postgres workload that mounts `postgres-auth`, and it uses that secret only to configure the schema and Vault database roles.
+- The Secret Store signing keys and bootstrap DB credential are generated on first install if the target secrets do not already exist.
 
 ## Restore Guidance
 
 - Restore Kubernetes first from the control-plane snapshot path used by your `k3s` backup workflow.
 - Restore Vault from a Raft snapshot into an isolated cluster before attempting an in-place recovery.
 - Restore Postgres from a database backup or volume snapshot before reconciling the Secret Store API.
+- Re-run the `secret-store-db-bootstrap` hook or re-sync Argo CD if the database schema or Vault DB roles need to be recreated after restore.
 - Reconcile Argo CD last so that the cluster state returns to the declared Git state.

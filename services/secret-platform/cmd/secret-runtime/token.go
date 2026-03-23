@@ -58,8 +58,10 @@ type oauthVerifier struct {
 
 type tokenClaims struct {
 	jwt.RegisteredClaims
-	Scope string   `json:"scope,omitempty"`
-	SCP   []string `json:"scp,omitempty"`
+	Scope    string   `json:"scope,omitempty"`
+	SCP      []string `json:"scp,omitempty"`
+	TokenUse string   `json:"token_use,omitempty"`
+	RunID    string   `json:"run_id,omitempty"`
 	CNF   struct {
 		X5TS256 string `json:"x5t#S256"`
 	} `json:"cnf"`

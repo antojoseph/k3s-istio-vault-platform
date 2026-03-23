@@ -10,13 +10,21 @@ This repository deploys a platform that separates three concerns:
 
 The runtime secret path is:
 
-1. a workload gets an X.509 SVID from SPIRE
-2. the workload uses that SVID to call `oauth-svid-as` over mTLS
-3. `oauth-svid-as` returns a short-lived cert-bound JWT
-4. the workload calls `secret-store-api` over mTLS with that JWT
-5. `secret-store-api` loads ciphertext from Postgres
-6. `secret-store-api` unwraps the DEK through Vault Transit
-7. `secret-store-api` decrypts locally with AES-GCM and returns plaintext to the caller
+1. a trusted controller creates a per-run namespace and a per-run service account
+2. the workload gets an X.509 SVID from SPIRE that is unique to that run identity
+3. the controller registers that exact run SPIFFE ID with `execution-broker`
+4. the workload uses its SVID to call `execution-broker` over mTLS
+5. `execution-broker` returns a short-lived cert-bound run-read JWT
+6. the workload calls `secret-store-api` over mTLS with that JWT
+7. `secret-store-api` loads ciphertext from Postgres
+8. `secret-store-api` unwraps the DEK through Vault Transit
+9. `secret-store-api` decrypts locally with AES-GCM and returns plaintext to the caller
+
+Management paths are separate:
+
+- `oauth-svid-as` issues management tokens for `PUT`, `DELETE`, and operator-style workflows
+- `execution-broker` issues run-read tokens for `GET` only
+- the two issuers use different deployment units, signing keys, policies, and audit streams
 
 Vault is not the consumer-facing secret store in this design. Vault is the Transit and cert-auth backend. Postgres is the durable store for ciphertext, wrapped DEKs, metadata, and access logs.
 
@@ -50,14 +58,15 @@ Vault is not the consumer-facing secret store in this design. Vault is the Trans
 
 ### Runtime Secret Plane
 
-- `oauth-svid-as` authenticates workloads from their client certificates and issues cert-bound JWTs
-- `secret-store-api` validates both the mTLS client certificate and the bearer token
-- `secret-store-postgres` stores encrypted secret versions and audit records
+- `oauth-svid-as` authenticates management workloads and issues cert-bound management JWTs
+- `execution-broker` authenticates per-run workloads and issues cert-bound run-read JWTs
+- `secret-store-api` validates both the mTLS client certificate and the issuer-specific bearer token
+- `secret-store-postgres` stores encrypted secret versions, run registrations, and audit records
 - `secret-store-rotator` rotates Transit keys and re-encrypts active secrets on a schedule
 
 ### Workload Plane
 
-- application namespaces such as `prod-payments` are mesh-enabled and labeled as secret consumers
+- application namespaces such as `run-payments-demo` are mesh-enabled, labeled as secret consumers, and created per run
 - workloads do not mount Kubernetes `Secret` objects for application secrets
 - a `secret-sync` sidecar fetches and refreshes secrets into a memory-backed volume
 - the `secret-store` namespace itself is not mesh-enabled; workloads reach it through direct SPIFFE mTLS on `8443`
@@ -69,16 +78,19 @@ Vault is not the consumer-facing secret store in this design. Vault is the Trans
 | `argocd` | Argo CD | Kubernetes service accounts |
 | `spire-server` / `spire-system` | SPIRE server, agents, CSI, OIDC provider | SPIFFE trust root |
 | `vault` | Vault Raft cluster | Kubernetes SA plus Vault cert auth for clients |
-| `secret-store` | `oauth-svid-as`, `secret-store-api`, Postgres, rotator | SPIFFE X.509 SVIDs |
-| `prod-*` / `stage-*` | workloads | SPIFFE X.509 SVIDs, Istio sidecars |
+| `secret-store` | `oauth-svid-as`, `execution-broker`, `secret-store-api`, Postgres, rotator | SPIFFE X.509 SVIDs |
+| `run-*` | per-run workloads | SPIFFE X.509 SVIDs, Istio sidecars |
 
 Primary SPIFFE IDs in the current design:
 
 - `spiffe://cluster.local/ns/secret-store/sa/oauth-svid-as`
+- `spiffe://cluster.local/ns/secret-store/sa/execution-broker`
 - `spiffe://cluster.local/ns/secret-store/sa/secret-store-api`
 - `spiffe://cluster.local/ns/secret-store/sa/secret-store-rotator`
+- `spiffe://cluster.local/ns/secret-store/sa/secret-workflow-controller`
+- `spiffe://cluster.local/ns/secret-store/sa/secret-store-db-bootstrap`
 - `spiffe://cluster.local/ns/secret-store/sa/secret-store-postgres`
-- `spiffe://cluster.local/ns/prod-payments/sa/payments-api`
+- `spiffe://cluster.local/ns/run-payments-demo/sa/run-payments-demo`
 
 ## Topology Diagram
 
@@ -104,30 +116,36 @@ flowchart TB
 
     subgraph SecretStore["secret-store namespace"]
       OAuth["oauth-svid-as"]:::identity
+      Broker["execution-broker"]:::identity
       Store["secret-store-api"]:::app
       Rotator["secret-store-rotator"]:::app
+      Controller["secret-workflow-controller"]:::app
       PGProxy["Postgres mTLS proxy"]:::edge
       PG["Postgres"]:::data
     end
 
-    subgraph Workload["prod-payments namespace"]
+    subgraph Workload["run-payments-demo namespace"]
       Sync["secret-sync sidecar"]:::app
       App["payments-api"]:::app
     end
   end
 
   SPIRE --> OAuth
+  SPIRE --> Broker
   SPIRE --> Store
   SPIRE --> Rotator
   SPIRE --> Sync
 
-  Sync -->|mTLS + client_credentials| OAuth
-  OAuth -->|cert-bound JWT| Sync
+  Controller -->|mTLS + register run| Broker
+  Sync -->|mTLS + run token request| Broker
+  Broker -->|cert-bound run JWT| Sync
   Sync -->|mTLS + bearer token| Store
+  OAuth -->|cert-bound management JWT| Store
 
   Store -->|cert auth + Transit| Vault
   Rotator -->|cert auth + Transit rotate| Vault
   Store -->|unix socket| PGProxy
+  Broker -->|unix socket| PGProxy
   Rotator -->|unix socket| PGProxy
   PGProxy -->|SPIFFE mTLS| PG
 
@@ -143,44 +161,56 @@ flowchart TB
 
 ### Secret Read Path
 
-1. `payments-api` starts in a mesh-enabled namespace with `automountServiceAccountToken=false`.
-2. The `secret-sync` sidecar reads its SVID and trust bundle from the SPIFFE CSI mount.
-3. `secret-sync` calls `oauth-svid-as` on `8443` with direct mTLS. This path is explicitly excluded from Istio interception so app-level SPIFFE mTLS is end to end.
-4. `oauth-svid-as` authorizes the client SPIFFE ID against the configured scope policy and returns a short-lived JWT with:
+1. A trusted controller creates a per-run namespace and service account, for example `run-payments-demo/run-payments-demo`.
+2. The controller registers the exact run SPIFFE ID with `execution-broker` on `POST /v1/runs/register`.
+3. `payments-api` starts in that mesh-enabled namespace with `automountServiceAccountToken=false`.
+4. The `secret-sync` sidecar reads its SVID and trust bundle from the SPIFFE CSI mount.
+5. `secret-sync` calls `execution-broker` on `8443` with direct mTLS. This path is explicitly excluded from Istio interception so app-level SPIFFE mTLS is end to end.
+6. `execution-broker` looks up the run registration for the exact caller SPIFFE ID and returns a short-lived JWT with:
    - `iss`
    - `sub = caller SPIFFE ID`
    - `aud = secret-store-api`
    - `exp`, `nbf`, `iat`, `jti`
    - `scp`
+   - `token_use = run_read`
+   - `run_id`
    - `cnf.x5t#S256` bound to the client certificate
-5. `secret-sync` calls `secret-store-api` over direct mTLS on `8443` and presents the bearer token.
-6. `secret-store-api` validates:
+7. `secret-sync` calls `secret-store-api` over direct mTLS on `8443` and presents the bearer token.
+8. `secret-store-api` validates:
    - the peer certificate has a valid SPIFFE ID in the expected trust domain
-   - the JWT signature from the issuer JWKS fetched over pinned SPIFFE mTLS
+   - the JWT signature from the execution-broker JWKS fetched over pinned SPIFFE mTLS
    - `iss` and `aud`
+   - `token_use = run_read`
    - `sub == peer SPIFFE ID`
    - `cnf` thumbprint == presented certificate
    - requested secret path is allowed by `scp`
-7. `secret-store-api` loads the latest or requested version from Postgres.
-8. `secret-store-api` calls Vault Transit to decrypt the wrapped DEK.
-9. `secret-store-api` decrypts the ciphertext locally with AES-GCM and canonical AAD.
-10. `secret-sync` writes the resulting secret material to `/run/secrets/app.env` on a memory-backed `emptyDir`.
+   - `run_id` is present
+9. `secret-store-api` loads the latest or requested version from Postgres.
+10. `secret-store-api` calls Vault Transit to decrypt the wrapped DEK.
+11. `secret-store-api` decrypts the ciphertext locally with AES-GCM and canonical AAD.
+12. `secret-sync` writes the resulting secret material to `/run/secrets/app.env` on a memory-backed `emptyDir`.
 
 ### Secret Write Path
 
-1. A trusted writer calls `PUT /v1/secrets/{tenant}/{environment}/{app}/{name}`.
-2. `secret-store-api` authenticates and authorizes the writer exactly as in the read path.
-3. The API creates or updates the logical `secret_entries` row.
-4. The API computes the next version number for that logical secret.
-5. The API builds canonical AAD from:
+1. A trusted writer or operator calls `oauth-svid-as` over mTLS and requests a management token.
+2. `oauth-svid-as` authorizes the caller SPIFFE ID against the management policy and returns a short-lived JWT with:
+   - `token_use = management`
+   - management scopes such as `secret:write:...` or `secret:delete:...`
+   - no `secret:read:` scopes
+3. The caller sends `PUT /v1/secrets/{tenant}/{environment}/{app}/{name}` or `DELETE /v1/secrets/{tenant}/{environment}/{app}/{name}` to `secret-store-api`.
+4. `secret-store-api` validates the management issuer JWKS, the client certificate, the `sub`, the `cnf`, and the requested path scope.
+5. `DELETE` requires a `secret:delete:...` scope. `rotate` is reserved for the scheduled re-encryption path and does not authorize delete.
+6. For `PUT`, the API creates or updates the logical `secret_entries` row.
+7. The API computes the next version number for that logical secret.
+8. The API builds canonical AAD from:
    - `tenant`
    - `environment`
    - `app`
    - `name`
    - `version`
-6. The API requests a fresh plaintext DEK and wrapped DEK from `transit/datakey/plaintext/<key>`.
-7. The API encrypts the secret locally with AES-256-GCM and a fresh random nonce.
-8. The API stores only:
+9. The API requests a fresh plaintext DEK and wrapped DEK from `transit/datakey/plaintext/<key>`.
+10. The API encrypts the secret locally with AES-256-GCM and a fresh random nonce.
+11. The API stores only:
    - ciphertext
    - wrapped DEK
    - nonce
@@ -188,7 +218,7 @@ flowchart TB
    - Transit key name
    - Transit key version
    - version metadata
-9. The plaintext DEK is zeroed in memory after use.
+12. The plaintext DEK is zeroed in memory after use.
 
 ### Rotation Path
 
@@ -211,19 +241,21 @@ flowchart TB
 ```mermaid
 sequenceDiagram
   autonumber
+  participant Controller as workflow controller
   participant Sync as secret-sync
   participant SPIRE as SPIRE Workload API
-  participant OAuth as oauth-svid-as
+  participant Broker as execution-broker
   participant Store as secret-store-api
   participant PG as Postgres
   participant Vault as Vault Transit
   participant App as payments-api
 
+  Controller->>Broker: mTLS POST /v1/runs/register
   Sync->>SPIRE: Fetch X.509 SVID + trust bundle
-  Sync->>OAuth: mTLS POST /oauth2/token
-  OAuth-->>Sync: cert-bound JWT
+  Sync->>Broker: mTLS POST /oauth2/run-token
+  Broker-->>Sync: cert-bound run-read JWT
   Sync->>Store: mTLS GET /v1/secrets/payments/prod/api/env
-  Store->>Store: Validate peer SPIFFE ID + JWT + cnf + scope
+  Store->>Store: Validate peer SPIFFE ID + run token + cnf + scope
   Store->>PG: Load ciphertext + wrapped DEK + metadata
   Store->>Vault: transit/decrypt/<key>
   Vault-->>Store: plaintext DEK
@@ -237,7 +269,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   autonumber
-  participant Writer as Authorized workload
+  participant Writer as Authorized management workload
   participant OAuth as oauth-svid-as
   participant Store as secret-store-api
   participant PG as Postgres
@@ -245,7 +277,7 @@ sequenceDiagram
   participant Rotator as secret-store-rotator
 
   Writer->>OAuth: mTLS client_credentials
-  OAuth-->>Writer: cert-bound JWT
+  OAuth-->>Writer: cert-bound management JWT
   Writer->>Store: mTLS PUT /v1/secrets/{tenant}/{env}/{app}/{name}
   Store->>Vault: transit/datakey/plaintext/<key>
   Vault-->>Store: plaintext DEK + wrapped DEK
@@ -282,7 +314,10 @@ Authorization model:
 - scopes are path-based, for example `secret:read:payments/prod/api/*`
 - the bearer token `sub` must match the caller SPIFFE ID
 - the bearer token `cnf` thumbprint must match the presented client certificate
-- the current scope families are `read`, `write`, and `rotate`; `rotate` covers scheduled rotation and the current delete-style management path
+- `GET` accepts only `token_use=run_read` tokens issued by `execution-broker`
+- `PUT` and `DELETE` accept only `token_use=management` tokens issued by `oauth-svid-as`
+- the current scope families are `read`, `write`, `delete`, and `rotate`
+- `delete` is distinct from `rotate`; `rotate` is reserved for scheduled cryptographic re-encryption
 
 ## Storage Model
 
@@ -306,7 +341,27 @@ Authorization model:
 `secret_access_log`
 
 - caller SPIFFE ID
+- issuer
+- token use
+- run ID when present
 - token JTI
+- action
+- allow or deny decision
+- reason
+
+`run_registrations`
+
+- exact per-run SPIFFE ID
+- run ID
+- namespace and service account
+- allowed read scopes
+- lifecycle state such as `active`, `revoked`, or `expired`
+
+`execution_broker_audit`
+
+- caller SPIFFE ID
+- run ID
+- token JTI when issued
 - action
 - allow or deny decision
 - reason
@@ -321,13 +376,13 @@ Authorization model:
 
 ### Postgres Transport
 
-The Secret Store service and rotator do not connect directly to Postgres over raw TCP. Each uses a local Unix socket to a colocated client proxy. That client proxy connects to the Postgres server proxy over SPIFFE mTLS. The Postgres process itself only listens on `127.0.0.1` inside its pod.
+The Secret Store API, execution broker, and rotator do not connect directly to Postgres over raw TCP during normal runtime. Each uses a local Unix socket to a colocated client proxy. That client proxy connects to the Postgres server proxy over SPIFFE mTLS. The one exception is the `secret-store-db-bootstrap` job and Vault database role provisioning path, which connect to the direct Postgres listener on `5432` for one-time schema and database-secrets-engine setup.
 
 This gives:
 
 - no cleartext cross-pod Postgres traffic
 - explicit service identity on the service-to-service hop
-- no direct network exposure of the database listener
+- no runtime application dependency on a static Postgres password in a pod
 
 ## Trust Boundaries and Security Controls
 
@@ -339,17 +394,18 @@ This gives:
 
 ### Token Issuance
 
-- `oauth-svid-as` only serves clients whose SPIFFE IDs appear in policy
-- issued tokens are RS256 JWTs
-- tokens are short-lived by default
-- tokens are certificate-bound to the client certificate used during issuance
+- `oauth-svid-as` only serves management clients whose SPIFFE IDs appear in the management policy
+- `execution-broker` only serves registered run SPIFFE IDs and only for read tokens
+- both issuers use RS256 JWTs, short default TTLs, and certificate binding
+- the two issuers use separate deployments, signing keys, policy files, and audit streams
 
 ### Secret Authorization
 
 - authorization is deny by default
 - scope checks happen inside `secret-store-api`
+- `secret-store-api` enforces both issuer and `token_use` by HTTP method
 - Vault is not exposed directly to application workloads
-- Vault cert auth only trusts the SPIFFE IDs of `secret-store-api` and `secret-store-rotator`
+- Vault cert auth only trusts the SPIFFE IDs of `secret-store-api`, `secret-store-rotator`, `execution-broker`, and `secret-store-db-bootstrap`
 
 ### Network Boundaries
 
@@ -363,7 +419,8 @@ This gives:
 Audit data is written in four places:
 
 - `secret_access_log` in Postgres for allow and deny decisions
-- `oauth-svid-as` structured log events for token issuance and denial
+- `execution_broker_audit` in Postgres for run registration and run-token issuance decisions
+- `oauth-svid-as` structured log events for management token issuance and denial
 - Vault audit devices:
   - `stdout`
   - `/vault/audit/audit.log`
@@ -400,8 +457,8 @@ Vault remains partially manual on day 0:
 That script configures:
 
 - Transit
-- Vault cert auth for Secret Store clients
-- Transit policy for the sample path
+- Vault cert auth for `secret-store-api`, `secret-store-rotator`, `execution-broker`, and `secret-store-db-bootstrap`
+- Transit policies for the Secret Store runtime and rotation paths
 - Vault audit devices
 - the `vault-ca` ConfigMap distribution to secret consumer namespaces
 
@@ -417,6 +474,7 @@ That script configures:
 ## What This Architecture Is Optimizing For
 
 - strong workload identity without shipping static credentials
+- per-run isolation by giving each run a unique namespace and service account SPIFFE ID
 - explicit caller-to-secret-path authorization
 - ciphertext durability outside Vault
 - envelope encryption with per-write DEKs

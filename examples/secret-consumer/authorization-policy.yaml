@@ -2,14 +2,14 @@ apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
   name: default-deny
-  namespace: prod-payments
+  namespace: run-payments-demo
 spec: {}
 ---
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
   name: payments-api
-  namespace: prod-payments
+  namespace: run-payments-demo
 spec:
   selector:
     matchLabels:
@@ -19,7 +19,7 @@ spec:
     - from:
         - source:
             namespaces:
-              - prod-payments
+              - run-payments-demo
         - source:
             principals:
               - cluster.local/ns/istio-ingress/sa/istio-ingress
@@ -27,4 +27,3 @@ spec:
         - operation:
             ports:
               - "8080"
-

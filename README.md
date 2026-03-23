@@ -169,13 +169,13 @@ Repeat the unseal command as many times as needed to satisfy the threshold.
 VAULT_TOKEN="$VAULT_ROOT_TOKEN" platform/vault/bootstrap/configure-vault.sh
 ```
 
-8. If the `secret-store-seed` hook failed before Vault was configured, re-sync the `secret-store` Argo application after the command above. Otherwise continue.
+8. If the `secret-store-db-bootstrap` or `secret-store-seed` hook failed before Vault was configured, re-sync the `secret-store` Argo application after the command above. Otherwise continue.
 
 9. Deploy the sample workload.
 
 ```sh
 CLUSTER_NAME=<your-k3d-cluster> sh examples/secret-consumer/render.sh --apply
-kubectl -n prod-payments rollout status deploy/payments-api --timeout=5m
+kubectl -n run-payments-demo rollout status deploy/payments-api --timeout=5m
 ```
 
 10. Verify the secret flow through ingress.
@@ -189,6 +189,18 @@ Expected output:
 ```text
 service=payments-api
 username=payments-api
+```
+
+Clean up the sample run when finished:
+
+```sh
+CLUSTER_NAME=<your-k3d-cluster> sh examples/secret-consumer/render.sh --cleanup
+```
+
+To validate the live `k3d` cluster end to end without recreating it, run:
+
+```sh
+CLUSTER_NAME=<your-k3d-cluster> bootstrap/k3d-e2e.sh
 ```
 
 11. Tear the cluster down when finished.
@@ -301,7 +313,7 @@ Use the same guidance as the Docker profile:
 - keep the init output outside Kubernetes
 - prefer KMS/HSM-backed auto-unseal for long-term production operations
 
-12. If the `secret-store-seed` hook failed before Vault was configured, re-sync the `secret-store` Argo application after `configure-vault.sh` finishes.
+12. If the `secret-store-db-bootstrap` or `secret-store-seed` hook failed before Vault was configured, re-sync the `secret-store` Argo application after `configure-vault.sh` finishes.
 
 13. Deploy the sample workload.
 
@@ -309,7 +321,15 @@ Use the same guidance as the Docker profile:
 SECRET_RUNTIME_IMAGE_REPOSITORY=<published-repo> \
 SECRET_RUNTIME_IMAGE_TAG=<immutable-tag> \
 sh examples/secret-consumer/render.sh --apply
-kubectl -n prod-payments rollout status deploy/payments-api --timeout=5m
+kubectl -n run-payments-demo rollout status deploy/payments-api --timeout=5m
+```
+
+Clean up the sample run when finished:
+
+```sh
+SECRET_RUNTIME_IMAGE_REPOSITORY=<published-repo> \
+SECRET_RUNTIME_IMAGE_TAG=<immutable-tag> \
+sh examples/secret-consumer/render.sh --cleanup
 ```
 
 14. Verify ingress through the Istio VIP.

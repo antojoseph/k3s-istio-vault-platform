@@ -2,7 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: payments-api
-  namespace: prod-payments
+  namespace: run-payments-demo
 spec:
   selector:
     app: payments-api
@@ -10,4 +10,3 @@ spec:
     - name: http
       port: 80
       targetPort: 8080
-

@@ -24,7 +24,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/oauth-policy: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
+        checksum/runtime-config: {{ include (print $.Template.BasePath "/configmaps.yaml") . | sha256sum }}
       labels:
         app: secret-store-api
     spec:
@@ -41,39 +41,45 @@ spec:
           args:
             - server
           env:
-            - name: PGUSER
-              valueFrom:
-                secretKeyRef:
-                  name: postgres-auth
-                  key: username
-            - name: PGPASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: postgres-auth
-                  key: password
-            - name: PGDATABASE
+            - name: LISTEN_ADDR
+              value: :8443
+            - name: POSTGRES_DATABASE
               valueFrom:
                 secretKeyRef:
                   name: postgres-auth
                   key: database
-            - name: LISTEN_ADDR
-              value: :8443
-            - name: POSTGRES_DSN
-              value: {{ printf "postgres://$(PGUSER):$(PGPASSWORD)@/$(PGDATABASE)?host=/var/run/secret-store-postgres&port=%d&sslmode=disable" (int .Values.runtime.dbProxyPort) | quote }}
+            - name: POSTGRES_HOST
+              value: /var/run/secret-store-postgres
+            - name: POSTGRES_PORT
+              value: {{ printf "%d" (int .Values.runtime.dbProxyPort) | quote }}
+            - name: POSTGRES_SSLMODE
+              value: disable
+            - name: POSTGRES_DB_ROLE
+              value: {{ .Values.runtime.dbRole | quote }}
+            - name: POSTGRES_LEASE_REFRESH_BEFORE
+              value: 2m
             - name: TRUST_DOMAIN
               value: {{ .Values.trustDomain | quote }}
-            - name: OAUTH_ISSUER
+            - name: MANAGEMENT_OAUTH_ISSUER
               value: {{ .Values.oauth.issuer | quote }}
-            - name: OAUTH_AUDIENCE
+            - name: MANAGEMENT_OAUTH_AUDIENCE
               value: {{ .Values.oauth.audience | quote }}
-            - name: OAUTH_JWKS_URL
+            - name: MANAGEMENT_OAUTH_JWKS_URL
               value: {{ printf "%s/.well-known/jwks.json" (trimSuffix "/" .Values.oauth.issuer) | quote }}
-            - name: OAUTH_JWKS_REFRESH_INTERVAL
+            - name: MANAGEMENT_OAUTH_JWKS_REFRESH_INTERVAL
               value: {{ .Values.oauth.jwksRefreshInterval | quote }}
-            - name: OAUTH_SERVER_SPIFFE_ID
+            - name: MANAGEMENT_OAUTH_SERVER_SPIFFE_ID
               value: {{ printf "spiffe://%s/ns/%s/sa/oauth-svid-as" .Values.trustDomain .Values.namespace | quote }}
-            - name: POLICY_PATH
-              value: /etc/oauth/policy/policy.json
+            - name: EXECUTION_BROKER_ISSUER
+              value: {{ .Values.executionBroker.issuer | quote }}
+            - name: EXECUTION_BROKER_AUDIENCE
+              value: {{ .Values.executionBroker.audience | quote }}
+            - name: EXECUTION_BROKER_JWKS_URL
+              value: {{ printf "%s/.well-known/jwks.json" (trimSuffix "/" .Values.executionBroker.issuer) | quote }}
+            - name: EXECUTION_BROKER_JWKS_REFRESH_INTERVAL
+              value: 1m
+            - name: EXECUTION_BROKER_SERVER_SPIFFE_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/execution-broker" .Values.trustDomain .Values.namespace | quote }}
             - name: VAULT_ADDR
               value: {{ .Values.vault.address | quote }}
             - name: VAULT_CACERT
@@ -109,9 +115,6 @@ spec:
             runAsUser: 65532
             runAsGroup: 65532
           volumeMounts:
-            - name: oauth-policy
-              mountPath: /etc/oauth/policy
-              readOnly: true
             - name: vault-ca
               mountPath: /etc/vault/tls
               readOnly: true
@@ -170,9 +173,6 @@ spec:
               mountPath: /spiffe-workload-api
               readOnly: true
       volumes:
-        - name: oauth-policy
-          configMap:
-            name: oauth-policy
         - name: vault-ca
           configMap:
             name: vault-ca

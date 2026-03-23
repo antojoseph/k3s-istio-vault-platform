@@ -7,6 +7,9 @@ spec:
   selector:
     app: secret-store-postgres
   ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
     - name: postgres-mtls
       port: {{ int .Values.postgres.proxyPort }}
       targetPort: {{ int .Values.postgres.proxyPort }}
@@ -66,7 +69,7 @@ spec:
               value: /var/lib/postgresql/data/pgdata
           args:
             - -c
-            - listen_addresses=127.0.0.1
+            - listen_addresses=*
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -115,7 +118,7 @@ spec:
             - name: PROXY_UPSTREAM_ADDR
               value: 127.0.0.1:5432
             - name: PROXY_ALLOWED_SPIFFE_IDS
-              value: {{ printf "spiffe://%s/ns/%s/sa/secret-store-api,spiffe://%s/ns/%s/sa/secret-store-rotator" .Values.trustDomain .Values.namespace .Values.trustDomain .Values.namespace | quote }}
+              value: {{ printf "spiffe://%s/ns/%s/sa/secret-store-api,spiffe://%s/ns/%s/sa/secret-store-rotator,spiffe://%s/ns/%s/sa/execution-broker" .Values.trustDomain .Values.namespace .Values.trustDomain .Values.namespace .Values.trustDomain .Values.namespace | quote }}
             - name: SPIFFE_ENDPOINT_SOCKET
               value: unix:///spiffe-workload-api/socket
           ports:

@@ -8,6 +8,7 @@ ARGOCD_VALUES_FILE=${ARGOCD_VALUES_FILE:-"$SCRIPT_DIR/values/argocd-values-k3d.y
 ROOT_APPLICATION_TEMPLATE=${ROOT_APPLICATION_TEMPLATE:-"$SCRIPT_DIR/manifests/root-application-k3d.yaml.tpl"}
 LOCAL_IMAGE_BUILD_SCRIPT=${LOCAL_IMAGE_BUILD_SCRIPT:-"$SCRIPT_DIR/build-local-images.sh"}
 LOCAL_IMAGE_HELPERS=${LOCAL_IMAGE_HELPERS:-"$SCRIPT_DIR/local-images.sh"}
+BOOTSTRAP_ROLLOUT_TIMEOUT=${BOOTSTRAP_ROLLOUT_TIMEOUT:-15m}
 
 if [ ! -f "$ENV_FILE" ]; then
   echo "missing env file: $ENV_FILE" >&2
@@ -64,8 +65,8 @@ k3d image import -c "$CLUSTER_NAME" \
 kubectl config use-context "k3d-${CLUSTER_NAME}" >/dev/null
 
 ENV_FILE="$ENV_FILE" "$SCRIPT_DIR/bootstrap-cilium.sh"
-kubectl -n kube-system rollout status ds/cilium --timeout=5m
-kubectl -n kube-system rollout status deploy/cilium-operator --timeout=5m
+kubectl -n kube-system rollout status ds/cilium --timeout="$BOOTSTRAP_ROLLOUT_TIMEOUT"
+kubectl -n kube-system rollout status deploy/cilium-operator --timeout="$BOOTSTRAP_ROLLOUT_TIMEOUT"
 
 ENV_FILE="$ENV_FILE" \
 ARGOCD_VALUES_FILE="$ARGOCD_VALUES_FILE" \

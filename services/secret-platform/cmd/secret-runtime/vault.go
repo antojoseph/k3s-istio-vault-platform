@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/antojoseph/k3s-istio-vault-platform/services/secret-platform/internal/dblease"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 )
@@ -104,6 +105,44 @@ func (v *vaultClient) transitKeyVersion(ctx context.Context, keyName string) (in
 
 func (v *vaultClient) transitRotateKey(ctx context.Context, keyName string) error {
 	return v.doTokenRequest(ctx, http.MethodPost, "/v1/transit/keys/"+keyName+"/rotate", nil, nil)
+}
+
+func (v *vaultClient) databaseCredentials(ctx context.Context, role string) (dblease.Credentials, error) {
+	var response struct {
+		LeaseDuration int `json:"lease_duration"`
+		Data          struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		} `json:"data"`
+	}
+	if err := v.doTokenRequest(ctx, http.MethodGet, "/v1/database/creds/"+role, nil, &response); err != nil {
+		return dblease.Credentials{}, err
+	}
+	return dblease.Credentials{
+		Username:   response.Data.Username,
+		Password:   response.Data.Password,
+		ValidUntil: time.Now().UTC().Add(time.Duration(response.LeaseDuration) * time.Second),
+	}, nil
+}
+
+func (v *vaultClient) ensureDatabaseSecretsEngine(ctx context.Context) error {
+	body := map[string]any{"type": "database"}
+	err := v.doTokenRequest(ctx, http.MethodPost, "/v1/sys/mounts/database", body, nil)
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "path is already in use") {
+		return nil
+	}
+	return err
+}
+
+func (v *vaultClient) databaseWriteConfig(ctx context.Context, name string, body map[string]any) error {
+	return v.doTokenRequest(ctx, http.MethodPost, "/v1/database/config/"+name, body, nil)
+}
+
+func (v *vaultClient) databaseWriteRole(ctx context.Context, name string, body map[string]any) error {
+	return v.doTokenRequest(ctx, http.MethodPost, "/v1/database/roles/"+name, body, nil)
 }
 
 func (v *vaultClient) doTokenRequest(ctx context.Context, method, path string, body, out any) error {

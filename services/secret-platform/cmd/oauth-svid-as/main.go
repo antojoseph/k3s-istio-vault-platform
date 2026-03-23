@@ -37,8 +37,9 @@ type oauthConfig struct {
 
 type tokenClaims struct {
 	jwt.RegisteredClaims
-	Scope string   `json:"scope,omitempty"`
-	SCP   []string `json:"scp,omitempty"`
+	Scope    string   `json:"scope,omitempty"`
+	SCP      []string `json:"scp,omitempty"`
+	TokenUse string   `json:"token_use,omitempty"`
 	CNF   struct {
 		X5TS256 string `json:"x5t#S256"`
 	} `json:"cnf"`
@@ -221,7 +222,12 @@ func (s *oauthServer) handleToken(w http.ResponseWriter, r *http.Request) {
 
 	requestedScopes := strings.Fields(r.Form.Get("scope"))
 	if len(requestedScopes) == 0 {
-		requestedScopes = sortedKeys(allowedScopes)
+		requestedScopes = filterManagementScopes(sortedKeys(allowedScopes))
+	}
+	if !managementScopesOnly(requestedScopes) {
+		s.logAudit(spiffeID, requestedScopes, "deny", "read_scope_not_allowed")
+		writeError(w, http.StatusForbidden, "read_scope_not_allowed")
+		return
 	}
 	for _, scope := range requestedScopes {
 		if _, ok := allowedScopes[scope]; !ok {
@@ -266,8 +272,9 @@ func (s *oauthServer) issueToken(cert *x509.Certificate, spiffeID string, scopes
 			IssuedAt:  jwt.NewNumericDate(now),
 			ID:        jti,
 		},
-		Scope: strings.Join(scopes, " "),
-		SCP:   scopes,
+		Scope:    strings.Join(scopes, " "),
+		SCP:      scopes,
+		TokenUse: "management",
 	}
 	claims.CNF.X5TS256 = certThumbprint(cert)
 
@@ -351,6 +358,26 @@ func sortedKeys(items map[string]struct{}) []string {
 		}
 	}
 	return keys
+}
+
+func managementScopesOnly(scopes []string) bool {
+	for _, scope := range scopes {
+		if strings.HasPrefix(strings.TrimSpace(scope), "secret:read:") {
+			return false
+		}
+	}
+	return true
+}
+
+func filterManagementScopes(scopes []string) []string {
+	filtered := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		if strings.HasPrefix(strings.TrimSpace(scope), "secret:read:") {
+			continue
+		}
+		filtered = append(filtered, scope)
+	}
+	return filtered
 }
 
 func writeError(w http.ResponseWriter, status int, errCode string) {

@@ -1,0 +1,66 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: payments-run-start
+  namespace: secret-store
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      labels:
+        app: payments-run-start
+    spec:
+      serviceAccountName: secret-workflow-controller
+      automountServiceAccountToken: true
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: start-run
+          image: codex/secret-runtime:replace-me
+          imagePullPolicy: IfNotPresent
+          args:
+            - start-run
+          env:
+            - name: EXECUTION_BROKER_URL
+              value: https://execution-broker.secret-store.svc.cluster.local:8443
+            - name: EXECUTION_BROKER_SERVER_SPIFFE_ID
+              value: spiffe://cluster.local/ns/secret-store/sa/execution-broker
+            - name: SECRET_TENANT
+              value: payments
+            - name: SECRET_ENVIRONMENT
+              value: prod
+            - name: SECRET_APP
+              value: api
+            - name: RUN_ID
+              value: payments-demo
+            - name: RUN_NAMESPACE
+              value: run-payments-demo
+            - name: RUN_SERVICE_ACCOUNT
+              value: run-payments-demo
+            - name: RUN_LEASE_TTL
+              value: 2h
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/socket
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 100
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true

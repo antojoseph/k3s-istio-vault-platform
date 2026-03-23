@@ -10,13 +10,7 @@ import (
 
 func runRotateOnce(ctx context.Context, source *workloadapi.X509Source) error {
 	cfg, err := loadRuntimeServerConfig()
-	db, err := createDBPool(ctx, cfg.PostgresDSN)
 	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	if err := migrateDatabase(ctx, db); err != nil {
 		return err
 	}
 
@@ -33,9 +27,10 @@ func runRotateOnce(ctx context.Context, source *workloadapi.X509Source) error {
 
 	server := &secretServer{
 		cfg:   cfg,
-		db:    db,
+		db:    newPostgresPoolManager(vaultClient, cfg.PostgresDatabase, cfg.PostgresHost, cfg.PostgresPort, cfg.PostgresSSLMode, cfg.PostgresDBRole, cfg.PostgresLeaseRefreshBefore),
 		vault: vaultClient,
 	}
+	defer server.db.Close()
 	rotated, err := server.rotateActiveSecrets(ctx, svid.ID.String(), getEnv("ROTATION_REASON", "scheduled"))
 	if err != nil {
 		return err
@@ -93,7 +88,11 @@ func (s *secretServer) rotateActiveSecrets(ctx context.Context, actor, reason st
 }
 
 func (s *secretServer) loadRotatableSecrets(ctx context.Context) ([]rotatableSecret, error) {
-	rows, err := s.db.Query(ctx, `
+	pool, err := s.db.Pool(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pool.Query(ctx, `
 		SELECT
 			se.id,
 			se.tenant,
@@ -177,7 +176,11 @@ func (s *secretServer) rotateSecretVersion(ctx context.Context, secret rotatable
 		return 0, err
 	}
 
-	tx, err := s.db.Begin(ctx)
+	pool, err := s.db.Pool(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin rotation tx: %w", err)
 	}

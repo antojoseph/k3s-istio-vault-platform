@@ -28,3 +28,21 @@ data:
 {{- end }}
       ]
     }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: execution-broker-policy
+  namespace: {{ .Values.namespace }}
+data:
+  policy.json: |
+    {
+      "subjects": [
+{{- range $index, $subject := .Values.executionBroker.policy.subjects }}
+        {
+          "spiffeID": {{ $subject.spiffeID | quote }},
+          "scopes": []
+        }{{ if lt $index (sub (len $.Values.executionBroker.policy.subjects) 1) }},{{ end }}
+{{- end }}
+      ]
+    }
